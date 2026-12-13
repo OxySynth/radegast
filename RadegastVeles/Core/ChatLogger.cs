@@ -22,6 +22,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 using Radegast.Veles.ViewModels;
@@ -49,6 +50,13 @@ public sealed class ChatLogger : IDisposable
     // Message lines this instance has appended to each log file. They sit at the end of
     // the file and are already on screen as live messages, so history reads skip past them.
     private readonly ConcurrentDictionary<string, int> _linesWrittenThisSession = new();
+
+    // Parsed-message cache per log file, validated by (length, last-write ticks).
+    // Without it every 50-line history chunk re-reads and re-scans the whole file,
+    // which is O(n²) on long-lived logs and made scrolling through imported
+    // Firestorm history (100k+ lines) effectively hang the UI.
+    private sealed record CachedLog(long Length, long LastWriteTicks, List<(DateTime Timestamp, string Text)> Messages);
+    private readonly ConcurrentDictionary<string, CachedLog> _historyCache = new();
 
     /// <summary>
     /// When set, overrides the default base directory (%APPDATA%\RadegastVeles).
@@ -116,60 +124,72 @@ public sealed class ChatLogger : IDisposable
         var path = ResolveLogPath(avatarName, sessionName);
         if (!File.Exists(path)) return result;
 
-        string[] allLines;
-        try { allLines = File.ReadAllLines(path, System.Text.Encoding.UTF8); }
-        catch { return result; }
-
-        skip += _linesWrittenThisSession.GetValueOrDefault(path);
-
-        // Work from the end: skip the last `skip` messages, then take `take`. A line that does
-        // not start a message continues the message above it, so those met on the way up are
-        // held until that message is reached. Only messages are counted, here and in the
-        // caller's offset.
-        var collected = new List<(DateTime ts, string text)>();
-        var continuation = new List<string>();
-        int skipped = 0;
-        int lastConsumedIdx = -1;
-        for (int i = allLines.Length - 1; i >= 0 && collected.Count < take; i--)
+        List<(DateTime Timestamp, string Text)> messages;
+        try
         {
-            if (!TryParseLine(allLines[i], out var ts, out var text))
+            var info = new FileInfo(path);
+            info.Refresh();
+            var length = info.Length;
+            var ticks = info.LastWriteTimeUtc.Ticks;
+            if (_historyCache.TryGetValue(path, out var cached) &&
+                cached.Length == length && cached.LastWriteTicks == ticks)
             {
-                continuation.Add(allLines[i]);
-                continue;
-            }
-
-            if (skipped < skip)
-            {
-                skipped++;
+                messages = cached.Messages;
             }
             else
             {
-                collected.Add((ts, AppendContinuation(text, continuation)));
-                lastConsumedIdx = i;
+                messages = ParseMessages(File.ReadAllLines(path, System.Text.Encoding.UTF8));
+                _historyCache[path] = new CachedLog(length, ticks, messages);
             }
-            continuation.Clear();
+        }
+        catch { return result; }
+
+        // Skip the last `skip` messages (plus any this session appended live,
+        // which are already on screen), then take `take` before those. Only
+        // messages are counted, here and in the caller's offset.
+        skip += _linesWrittenThisSession.GetValueOrDefault(path);
+        var end = Math.Max(0, messages.Count - skip);
+        var start = Math.Max(0, end - take);
+        for (var i = start; i < end; i++)
+            result.Add(new ChatLine(messages[i].Timestamp, string.Empty, messages[i].Text, ChatLineType.History));
+        hasMore = start > 0;
+        return result;
+    }
+
+    /// <summary>
+    /// Parses a whole log file top-down into messages. A line that does not start
+    /// a message continues the message above it; blank continuation lines at the
+    /// end of a message are dropped.
+    /// </summary>
+    private static List<(DateTime Timestamp, string Text)> ParseMessages(IEnumerable<string> lines)
+    {
+        var result = new List<(DateTime Timestamp, string Text)>();
+        var currentTs = default(DateTime);
+        List<string>? current = null;
+
+        void Flush()
+        {
+            if (current == null) return;
+            var end = current.Count;
+            while (end > 1 && string.IsNullOrWhiteSpace(current[end - 1])) end--;
+            result.Add((currentTs, string.Join("\n", current.Take(end))));
+            current = null;
         }
 
-        // Check whether older valid lines exist before what we consumed
-        hasMore = false;
-        if (lastConsumedIdx > 0)
+        foreach (var raw in lines)
         {
-            for (int i = lastConsumedIdx - 1; i >= 0; i--)
+            if (TryParseLine(raw, out var ts, out var text))
             {
-                if (!string.IsNullOrWhiteSpace(allLines[i]) && LineRegex.IsMatch(allLines[i]))
-                {
-                    hasMore = true;
-                    break;
-                }
+                Flush();
+                currentTs = ts;
+                current = [text];
+            }
+            else
+            {
+                current?.Add(raw);
             }
         }
-
-        // Reverse to chronological order
-        for (int i = collected.Count - 1; i >= 0; i--)
-        {
-            var (ts, text) = collected[i];
-            result.Add(new ChatLine(ts, string.Empty, text, ChatLineType.History));
-        }
+        Flush();
         return result;
     }
 
@@ -203,22 +223,6 @@ public sealed class ChatLogger : IDisposable
             return false;
         text = m.Groups[2].Value;
         return true;
-    }
-
-    /// <summary>
-    /// Joins a message's first line with its later lines, given bottom-up as they were read.
-    /// Blank lines at the end are dropped.
-    /// </summary>
-    private static string AppendContinuation(string firstLine, List<string> linesBottomUp)
-    {
-        int first = 0;
-        while (first < linesBottomUp.Count && string.IsNullOrWhiteSpace(linesBottomUp[first])) first++;
-        if (first == linesBottomUp.Count) return firstLine;
-
-        var sb = new System.Text.StringBuilder(firstLine);
-        for (int i = linesBottomUp.Count - 1; i >= first; i--)
-            sb.Append('\n').Append(linesBottomUp[i]);
-        return sb.ToString();
     }
 
     private static int CountMessageLines(string text)
