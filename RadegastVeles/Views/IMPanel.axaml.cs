@@ -146,11 +146,19 @@ public partial class IMPanel : UserControl
         }
     }
 
+    private double _lastImOffsetY = double.MaxValue;
+
     private void OnImScrollChanged(object? sender, ScrollChangedEventArgs e)
     {
         if (_imScrollViewer == null || _vm?.SelectedSession == null) return;
         var session = _vm.SelectedSession;
-        if (_imScrollViewer.Offset.Y < 10 && !session.IsLoadingHistory && !session.HistoryExhausted)
+        // Only on an actual upward scroll to the top — prepending a history
+        // chunk keeps Offset.Y at ~0, which would otherwise cascade through
+        // the whole history (see ChatPanel's identical guard).
+        var y = _imScrollViewer.Offset.Y;
+        var scrollingUp = y < _lastImOffsetY;
+        _lastImOffsetY = y;
+        if (scrollingUp && y < 10 && !session.IsLoadingHistory && !session.HistoryExhausted)
             _vm.LoadMoreHistory(session);
     }
 

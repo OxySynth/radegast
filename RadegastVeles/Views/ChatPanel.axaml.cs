@@ -101,11 +101,21 @@ public partial class ChatPanel : UserControl
             {
                 var sv = chatLog.FindDescendantOfType<ScrollViewer>();
                 if (sv != null)
+                {
+                    // Only load more when the user actually scrolls up to the top.
+                    // Prepending a history chunk keeps Offset.Y at ~0, so firing
+                    // on every ScrollChanged at the top cascades through the
+                    // entire history without the user scrolling again.
+                    var lastOffsetY = double.MaxValue;
                     sv.ScrollChanged += (_, _) =>
                     {
-                        if (sv.Offset.Y < 10 && !_vm.IsLoadingHistory && !_vm.HistoryExhausted)
+                        var y = sv.Offset.Y;
+                        var scrollingUp = y < lastOffsetY;
+                        lastOffsetY = y;
+                        if (scrollingUp && y < 10 && !_vm.IsLoadingHistory && !_vm.HistoryExhausted)
                             _vm.LoadMoreHistory();
                     };
+                }
             }, DispatcherPriority.Loaded);
         }
     }
