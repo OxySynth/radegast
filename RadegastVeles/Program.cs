@@ -300,8 +300,33 @@ internal static class Program
     }
 
     public static AppBuilder BuildAvaloniaApp()
-        => AppBuilder.Configure<App>()
+    {
+        var builder = AppBuilder.Configure<App>()
             .UsePlatformDetect()
             .WithInterFont()
             .LogToTrace();
+
+        // Avalonia's X11 default rendering modes are Glx -> Software; neither
+        // provides the Vulkan composition interop the 3D viewports require, so
+        // on Linux they always failed with "Compositor doesn't support GPU
+        // interop". VELES_FORCE_VULKAN=1 (set by the local launcher) puts
+        // Vulkan first, keeping Glx/Software as fallbacks so the app still
+        // starts anywhere (including headless/remote sessions where only
+        // llvmpipe or software rendering is available).
+        if (OperatingSystem.IsLinux() &&
+            Environment.GetEnvironmentVariable("VELES_FORCE_VULKAN") == "1")
+        {
+            builder = builder.With(new X11PlatformOptions
+            {
+                RenderingMode = new[]
+                {
+                    X11RenderingMode.Vulkan,
+                    X11RenderingMode.Glx,
+                    X11RenderingMode.Software,
+                },
+            });
+        }
+
+        return builder;
+    }
 }
