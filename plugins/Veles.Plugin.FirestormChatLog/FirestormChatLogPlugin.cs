@@ -50,6 +50,7 @@ public sealed class FirestormChatLogPlugin : IVelesPlugin
     private readonly object _gate = new();
     private readonly HashSet<string> _importedFor = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<UUID, string> _partnerNames = new();
+    private readonly Dictionary<UUID, string> _knownGroups = new();
 
     private bool _enabled = true;
     private bool _importOnStartup = true;
@@ -97,6 +98,7 @@ public sealed class FirestormChatLogPlugin : IVelesPlugin
               (_enabled ? string.Empty : " (logging disabled in plugin preferences)")
             : "[FirestormChatLog] Firestorm log directory not found (set it in the plugin's Preferences tab).");
 
+        Diag($"Attach enabled={_enabled} netcomNull={_ctx.NetCom == null} avatar='{GetAvatarName()}' root={ResolveRoot(GetAvatarName()) ?? "(none)"}");
         TryStartupImport();
     }
 
@@ -117,6 +119,15 @@ public sealed class FirestormChatLogPlugin : IVelesPlugin
 
     public void Dispose() => Detach();
 
+    /// <summary>Diagnostic logging for outgoing-path troubleshooting (Veles.log).</summary>
+    private static void Diag(string message)
+    {
+        try { LibreMetaverse.Logger.Log("[FirestormChatLog] " + message, Microsoft.Extensions.Logging.LogLevel.Information); }
+        catch { }
+    }
+
+    private static string Trunc(string s) => s.Length <= 60 ? s : s[..60] + "...";
+
     // ── Incoming nearby chat ────────────────────────────────────────────────
 
     private void OnChatReceived(object? sender, ChatEventArgs e)
@@ -131,10 +142,12 @@ public sealed class FirestormChatLogPlugin : IVelesPlugin
                 return; // RLV command from a scripted object — the core suppresses it too.
             if (e.SourceType == ChatSourceType.Object && IsMutedObject(e)) return;
 
+            if (e.FromName == GetAvatarName())
+                Diag($"ChatReceived ECHO of own message: '{Trunc(e.Message)}'");
             var display = FormatNearby(e.FromName, e.Message, e.Type);
             GetWriter()?.WriteNearby(DateTime.Now, display);
         }
-        catch { /* logging must never break the client */ }
+        catch (Exception ex) { Diag($"OnChatReceived failed: {ex.Message}"); }
     }
 
     private bool IsMutedObject(ChatEventArgs e)
@@ -153,15 +166,18 @@ public sealed class FirestormChatLogPlugin : IVelesPlugin
 
     private void OnChatSent(object? sender, Radegast.ChatSentEventArgs e)
     {
-        if (!_enabled) return;
+        if (!_enabled) { Diag("ChatSent ignored (plugin disabled)"); return; }
         try
         {
+            Diag($"ChatSent ch={e.Channel} type={e.Type} msg='{Trunc(e.Message)}'");
             if (e.Channel != 0) return; // Firestorm's daily files hold nearby (channel 0) chat only.
             var from = GetAvatarName();
-            if (string.IsNullOrWhiteSpace(from)) return;
-            GetWriter()?.WriteNearby(DateTime.Now, FormatNearby(from, e.Message, e.Type));
+            if (string.IsNullOrWhiteSpace(from)) { Diag("ChatSent skipped: no avatar name"); return; }
+            var writer = GetWriter();
+            if (writer == null) { Diag("ChatSent skipped: no Firestorm writer (dir unresolved)"); return; }
+            writer.WriteNearby(DateTime.Now, FormatNearby(from, e.Message, e.Type));
         }
-        catch { }
+        catch (Exception ex) { Diag($"OnChatSent failed: {ex.Message}"); }
     }
 
     /// <summary>Matches the core Nearby tab's DisplayText construction.</summary>
@@ -243,6 +259,8 @@ public sealed class FirestormChatLogPlugin : IVelesPlugin
         if (string.IsNullOrEmpty(groupName))
             groupName = "Group Chat";
 
+        lock (_gate)
+            _knownGroups[im.IMSessionID] = groupName;
         var fromName = _ctx.Instance.Names.Get(im.FromAgentID, im.FromAgentName);
         GetWriter()?.WriteSession(DateTime.Now, FormatIm(fromName, im.Message), groupName, isGroup: true);
     }
@@ -251,14 +269,15 @@ public sealed class FirestormChatLogPlugin : IVelesPlugin
 
     private void OnInstantMessageSent(object? sender, Radegast.InstantMessageSentEventArgs e)
     {
-        if (!_enabled) return;
+        if (!_enabled) { Diag("InstantMessageSent ignored (plugin disabled)"); return; }
         try
         {
             var from = !string.IsNullOrWhiteSpace(e.FromName) ? e.FromName : GetAvatarName();
-            if (string.IsNullOrWhiteSpace(from)) return;
+            Diag($"InstantMessageSent session={e.SessionID} target={e.TargetID} from='{from}' msg='{Trunc(e.Message)}'");
+            if (string.IsNullOrWhiteSpace(from)) { Diag("IMSent skipped: no sender name"); return; }
 
-            string label;
-            bool isGroup;
+            string? label = null;
+            var isGroup = false;
             if (_ctx.Instance.Groups.TryGetValue(e.SessionID, out var bySession))
             {
                 label = bySession.Name;
@@ -269,29 +288,82 @@ public sealed class FirestormChatLogPlugin : IVelesPlugin
                 label = byTarget.Name;
                 isGroup = true;
             }
-            else
-            {
-                var selfId = _ctx.Client.Self.AgentID;
-                if (e.SessionID != (selfId ^ e.TargetID))
-                    return; // conference session — skipped (see incoming handling)
 
+            if (label == null)
+            {
                 lock (_gate)
                 {
-                    label = _partnerNames.TryGetValue(e.TargetID, out var known)
-                        ? known
-                        : _ctx.Instance.Names.Get(e.TargetID, string.Empty);
-                    // Name cache cold (partner never IM'd us first): skip rather
-                    // than mirror into a UUID-named file.
-                    if (string.IsNullOrWhiteSpace(label))
-                        return;
-                    _partnerNames[e.TargetID] = label;
+                    if (_knownGroups.TryGetValue(e.SessionID, out var knownGroup))
+                    {
+                        label = knownGroup;
+                        isGroup = true;
+                    }
                 }
-                isGroup = false;
             }
 
-            GetWriter()?.WriteSession(e.Timestamp, FormatIm(from, e.Message), label, isGroup);
+            if (label == null)
+            {
+                var selfId = _ctx.Client.Self.AgentID;
+                if (e.SessionID == (selfId ^ e.TargetID))
+                {
+                    label = ResolvePartnerName(e.TargetID);
+                    if (string.IsNullOrWhiteSpace(label))
+                    {
+                        Diag($"IMSent skipped: personal partner name unresolved for {e.TargetID}");
+                        return;
+                    }
+                    isGroup = false;
+                }
+                else
+                {
+                    Diag($"IMSent skipped: unknown session {e.SessionID} target {e.TargetID} (conference, or group not in Groups dict/learned sessions)");
+                    return;
+                }
+            }
+
+            var writer = GetWriter();
+            if (writer == null) { Diag("IMSent skipped: no Firestorm writer (dir unresolved)"); return; }
+            Diag($"IMSent writing label='{label}' group={isGroup}");
+            writer.WriteSession(e.Timestamp, FormatIm(from, e.Message), label, isGroup);
         }
-        catch { }
+        catch (Exception ex) { Diag($"OnInstantMessageSent failed: {ex.Message}"); }
+    }
+
+    private string? ResolvePartnerName(UUID id)
+    {
+        lock (_gate)
+        {
+            if (_partnerNames.TryGetValue(id, out var known) && !string.IsNullOrWhiteSpace(known))
+                return known;
+        }
+
+        string? name = null;
+        try { name = _ctx.Instance.Names.Get(id, string.Empty); } catch { }
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            try
+            {
+                var sim = _ctx.Client.Network?.CurrentSim;
+                if (sim != null)
+                {
+                    foreach (var av in sim.ObjectsAvatars.Values)
+                    {
+                        if (av?.ID == id && !string.IsNullOrWhiteSpace(av.Name))
+                        {
+                            name = av.Name;
+                            break;
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        if (!string.IsNullOrWhiteSpace(name))
+        {
+            lock (_gate) _partnerNames[id] = name;
+        }
+        return name;
     }
 
     // ── Startup import ──────────────────────────────────────────────────────

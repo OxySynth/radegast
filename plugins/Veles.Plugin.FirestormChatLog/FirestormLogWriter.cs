@@ -35,6 +35,7 @@ public sealed class FirestormLogWriter
 
     private readonly string _accountDir;
     private readonly object _gate = new();
+    private readonly Dictionary<string, string> _lastLineByPath = new();
     private readonly Dictionary<(string Label, bool IsGroup), (string Prefix, bool Monthly)> _prefixCache = new();
 
     public FirestormLogWriter(string accountDir) => _accountDir = accountDir;
@@ -130,10 +131,16 @@ public sealed class FirestormLogWriter
         {
             lock (_gate)
             {
+                // The same outgoing line can arrive twice (ChatSent event and
+                // simulator echo via ChatReceived): suppress an exact repeat
+                // of the last line written to this file.
+                if (_lastLineByPath.TryGetValue(path, out var last) && last == line)
+                    return;
                 var dir = Path.GetDirectoryName(path);
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
                     Directory.CreateDirectory(dir);
                 File.AppendAllText(path, line, Utf8NoBom);
+                _lastLineByPath[path] = line;
             }
         }
         catch { /* logging must never break the client */ }
