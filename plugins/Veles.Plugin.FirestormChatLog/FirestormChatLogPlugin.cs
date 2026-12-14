@@ -309,7 +309,10 @@ public sealed class FirestormChatLogPlugin : IVelesPlugin
                     label = ResolvePartnerName(e.TargetID);
                     if (string.IsNullOrWhiteSpace(label))
                     {
-                        Diag($"IMSent skipped: personal partner name unresolved for {e.TargetID}");
+                        // Name cache cold and partner not in sim: resolve
+                        // asynchronously instead of dropping the line.
+                        Diag($"IMSent deferring (partner name unresolved): target={e.TargetID} msg='{Trunc(e.Message)}'");
+                        _ = WriteOutgoingPersonalWhenNamedAsync(e);
                         return;
                     }
                     isGroup = false;
@@ -327,6 +330,36 @@ public sealed class FirestormChatLogPlugin : IVelesPlugin
             writer.WriteSession(e.Timestamp, FormatIm(from, e.Message), label, isGroup);
         }
         catch (Exception ex) { Diag($"OnInstantMessageSent failed: {ex.Message}"); }
+    }
+
+    private async Task WriteOutgoingPersonalWhenNamedAsync(Radegast.InstantMessageSentEventArgs e)
+    {
+        try
+        {
+            string? name = null;
+            for (var attempt = 0; attempt < 6 && string.IsNullOrWhiteSpace(name); attempt++)
+            {
+                var resolved = await _ctx.Instance.Names.GetAsync(e.TargetID).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(resolved) &&
+                    resolved != Radegast.RadegastInstance.INCOMPLETE_NAME)
+                    name = resolved;
+                else
+                    name = ResolvePartnerName(e.TargetID);
+            }
+
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                Diag($"IMSent dropped after name retries: target={e.TargetID}");
+                return;
+            }
+
+            lock (_gate) _partnerNames[e.TargetID] = name;
+            var from = !string.IsNullOrWhiteSpace(e.FromName) ? e.FromName : GetAvatarName();
+            if (string.IsNullOrWhiteSpace(from)) return;
+            Diag($"IMSent deferred write resolved label='{name}'");
+            GetWriter()?.WriteSession(e.Timestamp, FormatIm(from, e.Message), name, isGroup: false);
+        }
+        catch (Exception ex) { Diag($"deferred IMSent failed: {ex.Message}"); }
     }
 
     private string? ResolvePartnerName(UUID id)
