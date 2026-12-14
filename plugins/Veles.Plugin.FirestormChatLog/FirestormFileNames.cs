@@ -56,8 +56,16 @@ public static class FirestormFileNames
         if (isMonthly)
             baseName = MonthlySuffixRegex.Replace(baseName, string.Empty);
 
-        var isGroup = baseName.EndsWith(GroupSuffix, StringComparison.OrdinalIgnoreCase);
-        var label = isGroup ? baseName[..^GroupSuffix.Length] : baseName;
+        // Strip every trailing " (group)" marker: Firestorm appends one for group
+        // chat, and when the group's own name ends in "(group)" the file gets two
+        // ("Foo (group) (group).txt") -- both are the conversation "Foo".
+        var isGroup = false;
+        var label = baseName;
+        while (label.EndsWith(GroupSuffix, StringComparison.OrdinalIgnoreCase))
+        {
+            isGroup = true;
+            label = label[..^GroupSuffix.Length];
+        }
         return new Classified(label, isGroup, isMonthly, baseName);
     }
 

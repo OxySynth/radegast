@@ -99,7 +99,12 @@ public static class FirestormChatLogImporter
         {
             foreach (var p in Directory.EnumerateFiles(coreDir, "*.txt").OrderBy(p => p, StringComparer.Ordinal))
             {
-                var key = FirestormLogLocator.MatchKey(Path.GetFileNameWithoutExtension(p));
+                // Core files may carry the " (group)" Firestorm marker in their name
+                // (from earlier imports); strip it so they merge with the plain name.
+                var stem = Path.GetFileNameWithoutExtension(p);
+                while (stem.EndsWith(" (group)", StringComparison.OrdinalIgnoreCase))
+                    stem = stem[..^" (group)".Length];
+                var key = FirestormLogLocator.MatchKey(stem);
                 if (!coreByMatch.TryGetValue(key, out var list))
                     coreByMatch[key] = list = [];
                 list.Add(p);
@@ -115,13 +120,10 @@ public static class FirestormChatLogImporter
             var legacyPath = Path.Combine(coreDir, FirestormFileNames.SafeFileName(legacyLabel) + ".txt");
             var matchedPaths = coreByMatch.TryGetValue(key, out var mp) ? mp : [];
 
-            string corePath;
-            if (matchedPaths.Contains(legacyPath))
-                corePath = legacyPath;
-            else if (legacyLabel != label)
-                corePath = legacyPath; // migrate/create under the legacy-expanded name
-            else
-                corePath = matchedPaths.FirstOrDefault() ?? legacyPath;
+            // Always consolidate onto the canonical legacy-expanded name: all
+            // matched variant files are merged into it and then removed, so a
+            // conversation ends up with exactly one core file.
+            var corePath = legacyPath;
 
             if (!existingByPath.TryGetValue(corePath, out var existing))
             {
