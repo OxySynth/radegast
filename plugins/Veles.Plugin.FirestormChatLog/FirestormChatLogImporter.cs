@@ -57,18 +57,29 @@ public static class FirestormChatLogImporter
         // trailing-"Resident"-insensitive): the same partner appears under several
         // naming variants across Firestorm eras ("Foo Bar-2021-01.txt" beside
         // "FooBar.txt"), and they must merge into one core file, idempotently.
-        var bySession = new Dictionary<string, (string Label, List<string> Files)>();
+        var bySession = new Dictionary<string, (string Label, bool IsGroup, List<string> Files)>();
         var filesRead = 0;
         foreach (var path in Directory.EnumerateFiles(firestormAccountDir, "*.txt").OrderBy(p => p, StringComparer.Ordinal))
         {
             var fileName = Path.GetFileName(path);
-            var label = FirestormFileNames.IsDailyChatFile(fileName)
-                ? "chat"
-                : FirestormFileNames.Classify(fileName).SessionLabel;
+            string label;
+            var isGroup = false;
+            if (FirestormFileNames.IsDailyChatFile(fileName))
+            {
+                label = "chat";
+            }
+            else
+            {
+                var classified = FirestormFileNames.Classify(fileName);
+                label = classified.SessionLabel;
+                isGroup = classified.IsGroup;
+            }
 
             var key = FirestormLogLocator.MatchKey(label);
             if (!bySession.TryGetValue(key, out var entry))
-                bySession[key] = entry = (label, []);
+                bySession[key] = entry = (label, isGroup, []);
+            if (isGroup && !entry.IsGroup)
+                bySession[key] = (entry.Label, true, entry.Files);
             entry.Files.Add(path);
             filesRead++;
         }
@@ -78,46 +89,59 @@ public static class FirestormChatLogImporter
         var coreDir = Path.Combine(velesBaseDir, FirestormFileNames.SafeFileName(avatarName));
 
         // Existing core files by match-key. The core reader only finds history
-        // under the exact session-label name, so merge into a matching existing
-        // file when there is one; registrations made during this run are shared
-        // by later sessions, and parsed contents/dedupe sets are cached per
-        // target path so re-runs and variant collisions stay idempotent.
-        var coreByMatch = new Dictionary<string, string>();
+        // under the exact session-label name (e.g. "AlfonsoAV Resident"),
+        // while Firestorm files use the legacy username ("AlfonsoAV") for
+        // dotless accounts — so personal core targets use the legacy-expanded
+        // label (see ExpandLegacyLabel), merging in any previously imported
+        // wrong-named file and removing it afterwards.
+        var coreByMatch = new Dictionary<string, List<string>>();
         if (Directory.Exists(coreDir))
         {
             foreach (var p in Directory.EnumerateFiles(coreDir, "*.txt").OrderBy(p => p, StringComparer.Ordinal))
             {
                 var key = FirestormLogLocator.MatchKey(Path.GetFileNameWithoutExtension(p));
-                if (!coreByMatch.ContainsKey(key))
-                    coreByMatch[key] = p;
+                if (!coreByMatch.TryGetValue(key, out var list))
+                    coreByMatch[key] = list = [];
+                list.Add(p);
             }
         }
 
         var existingByPath = new Dictionary<string, List<(DateTime Timestamp, string Text)>>(StringComparer.Ordinal);
         var knownByPath = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
 
-        string ResolveCorePath(string label)
+        foreach (var (key, (label, isGroup, files)) in bySession)
         {
-            var exact = Path.Combine(coreDir, FirestormFileNames.SafeFileName(label) + ".txt");
-            if (File.Exists(exact) || existingByPath.ContainsKey(exact))
-                return exact;
-            if (coreByMatch.TryGetValue(FirestormLogLocator.MatchKey(label), out var matched))
-                return matched;
-            coreByMatch[FirestormLogLocator.MatchKey(label)] = exact;
-            return exact;
-        }
+            var legacyLabel = ExpandLegacyLabel(label, isGroup);
+            var legacyPath = Path.Combine(coreDir, FirestormFileNames.SafeFileName(legacyLabel) + ".txt");
+            var matchedPaths = coreByMatch.TryGetValue(key, out var mp) ? mp : [];
 
-        foreach (var (_, (label, files)) in bySession)
-        {
-            var corePath = ResolveCorePath(label);
+            string corePath;
+            if (matchedPaths.Contains(legacyPath))
+                corePath = legacyPath;
+            else if (legacyLabel != label)
+                corePath = legacyPath; // migrate/create under the legacy-expanded name
+            else
+                corePath = matchedPaths.FirstOrDefault() ?? legacyPath;
 
             if (!existingByPath.TryGetValue(corePath, out var existing))
             {
-                existing = File.Exists(corePath)
-                    ? ParseMessages(File.ReadAllLines(corePath, Encoding.UTF8))
-                    : [];
+                // Union of every existing variant file for this conversation
+                // (dedupe by timestamp+normalized body, first wins).
+                existing = [];
+                var seen = new HashSet<string>();
+                foreach (var p in matchedPaths)
+                {
+                    List<(DateTime Timestamp, string Text)> parsed;
+                    try { parsed = ParseMessages(File.ReadAllLines(p, Encoding.UTF8)); }
+                    catch { continue; }
+                    foreach (var msg in parsed)
+                    {
+                        if (seen.Add(DedupeKey(msg.Timestamp, msg.Text)))
+                            existing.Add(msg);
+                    }
+                }
                 existingByPath[corePath] = existing;
-                knownByPath[corePath] = new HashSet<string>(existing.Select(m => DedupeKey(m.Item1, m.Item2)));
+                knownByPath[corePath] = seen;
             }
             var known = knownByPath[corePath];
 
@@ -136,15 +160,41 @@ public static class FirestormChatLogImporter
                 }
             }
 
-            if (fresh.Count == 0) continue;
+            var migrating = !matchedPaths.Contains(corePath);
+            if (fresh.Count == 0 && !migrating) continue;
 
             var merged = existing.Concat(fresh).OrderBy(m => m.Timestamp).ToList();
             RewriteCoreFile(corePath, merged);
             existingByPath[corePath] = merged;
             added += fresh.Count;
+
+            // Remove variant files merged into the canonical target above.
+            foreach (var p in matchedPaths)
+            {
+                if (p != corePath)
+                {
+                    try { File.Delete(p); } catch { }
+                }
+            }
+            coreByMatch[key] = [corePath];
         }
 
         return new ImportResult(bySession.Count, filesRead, considered, added);
+    }
+
+    /// <summary>
+    /// Firestorm personal files are named by legacy username: dotless accounts
+    /// have no space ("AlfonsoAV.txt") and underscored ones use '_'
+    /// ("john_doe"), while Veles session labels use the legacy display name
+    /// ("AlfonsoAV Resident", "John Doe"). Expand the label accordingly for
+    /// personal sessions (never for groups or the nearby "chat" session).
+    /// </summary>
+    private static string ExpandLegacyLabel(string label, bool isGroup)
+    {
+        if (isGroup || string.Equals(label, "chat", StringComparison.OrdinalIgnoreCase))
+            return label;
+        var expanded = label.Replace('_', ' ');
+        return expanded.Contains(' ') ? expanded : expanded + " Resident";
     }
 
     private static void RewriteCoreFile(string path, List<(DateTime Timestamp, string Text)> messages)
