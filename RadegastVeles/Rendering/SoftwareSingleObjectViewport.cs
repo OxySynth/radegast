@@ -123,9 +123,14 @@ public sealed class SoftwareSingleObjectViewport : Control, ISingleObjectViewpor
         {
             if (patch.Slot == TextureSlot.Albedo && patch.Bitmap != null)
             {
-                if (_patchedAlbedo.TryGetValue(patch.FaceIndex, out var old))
-                    old.Dispose();
-                _patchedAlbedo[patch.FaceIndex] = patch.Bitmap;
+                // Builders stream patches DURING the build, before Submit —
+                // queue them and apply to the incoming submission (mirrors
+                // VkViewportControl's pending-patch queue). Applying them
+                // straight to the dict and clearing that dict on Submit
+                // (the previous behaviour) discarded every streamed texture.
+                _pendingPatches.Add(patch);
+                if (_submission != null)
+                    DrainPendingPatchesLocked();
             }
             else
             {
@@ -135,6 +140,26 @@ public sealed class SoftwareSingleObjectViewport : Control, ISingleObjectViewpor
             }
         }
         InvalidateSafe();
+    }
+
+    private readonly List<SceneTexturePatch> _pendingPatches = new();
+
+    private void DrainPendingPatchesLocked()
+    {
+        var sub = _submission;
+        foreach (var patch in _pendingPatches)
+        {
+            if (patch.Bitmap == null) continue;
+            if (sub == null || patch.FaceIndex < 0 || patch.FaceIndex >= sub.Faces.Length)
+            {
+                patch.Bitmap.Dispose();
+                continue;
+            }
+            if (_patchedAlbedo.TryGetValue(patch.FaceIndex, out var old))
+                old.Dispose();
+            _patchedAlbedo[patch.FaceIndex] = patch.Bitmap;
+        }
+        _pendingPatches.Clear();
     }
 
     public void ScheduleVertexUpdate(int faceIndex, ReadOnlySpan<float> verts)
@@ -168,8 +193,22 @@ public sealed class SoftwareSingleObjectViewport : Control, ISingleObjectViewpor
     {
         lock (_gate)
         {
-            DisposeSubmissionBitmaps(_submission);
+            var old = _submission;
             _submission = submission;
+
+            // The incoming build's streamed patches (queued since the last
+            // submit) are this submission's textures: drop the previous
+            // build's patched set, then apply the queued ones.
+            foreach (var bmp in _patchedAlbedo.Values)
+                bmp.Dispose();
+            _patchedAlbedo.Clear();
+            DrainPendingPatchesLocked();
+
+            if (old != null)
+            {
+                foreach (var face in old.Faces)
+                    face.Texture?.Dispose();
+            }
         }
     }
 
@@ -183,6 +222,9 @@ public sealed class SoftwareSingleObjectViewport : Control, ISingleObjectViewpor
         foreach (var bmp in _patchedAlbedo.Values)
             bmp.Dispose();
         _patchedAlbedo.Clear();
+        foreach (var p in _pendingPatches)
+            p.Bitmap?.Dispose();
+        _pendingPatches.Clear();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
