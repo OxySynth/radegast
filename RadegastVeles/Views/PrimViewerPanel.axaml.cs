@@ -34,9 +34,14 @@ public partial class PrimViewerPanel : UserControl
     {
         InitializeComponent();
 
-        var vk = new VkViewportControl();
+        // Software viewport when requested (VELES_SOFTWARE_VIEWPORT=1), for
+        // sessions where Avalonia's Vulkan compositor is unavailable/black
+        // (e.g. remote-desktop + llvmpipe). See SoftwareSingleObjectViewport.
+        ISingleObjectViewport vk = System.Environment.GetEnvironmentVariable("VELES_SOFTWARE_VIEWPORT") == "1"
+            ? new SoftwareSingleObjectViewport()
+            : new VkViewportControl();
         Viewport = vk;
-        Control control = vk;
+        Control control = (Control)vk;
         control.HorizontalAlignment = HorizontalAlignment.Stretch;
         control.VerticalAlignment = VerticalAlignment.Stretch;
         Avalonia.Automation.AutomationProperties.SetName(control, "3D viewport");
