@@ -135,6 +135,11 @@ public sealed class FirestormChatLogPlugin : IVelesPlugin
         if (!_enabled) return;
         try
         {
+            // Diagnostic for empty-text local chat lines: capture the raw
+            // type byte/length of every avatar-sourced event.
+            if (e.SourceType == ChatSourceType.Agent)
+                Diag($"ChatRecv agent from='{e.FromName}' typeByte={(byte)e.Type} type={e.Type} audible={e.AudibleLevel} len={e.Message?.Length ?? -1} msg='{Trunc(e.Message ?? string.Empty)}'");
+
             if (e.Type is ChatType.StartTyping or ChatType.StopTyping) return;
             if (e.SourceType is not (ChatSourceType.Agent or ChatSourceType.Object)) return;
             if (e.SourceType == ChatSourceType.Object &&
