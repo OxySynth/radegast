@@ -85,7 +85,50 @@ public sealed class ChatLogger : IDisposable
     {
         var root = string.IsNullOrWhiteSpace(BaseDirectory) ? DefaultBase : BaseDirectory;
         var dir  = Path.Combine(root, RadegastInstance.SafeFileName(avatarName));
-        return Path.Combine(dir, RadegastInstance.SafeFileName(sessionName) + ".txt");
+        var exact = Path.Combine(dir, RadegastInstance.SafeFileName(sessionName) + ".txt");
+        if (File.Exists(exact)) return exact;
+
+        // Fallback for imported logs whose file name differs from the live
+        // session label only in case/spacing/underscores or a trailing
+        // "Resident" (Firestorm names files by legacy username, e.g.
+        // "AlfonsoAV.txt" for the session "AlfonsoAV Resident", or group
+        // names that differ slightly) -- same normalization the Firestorm
+        // importer uses. Longest matching file wins; exact name is still
+        // returned when nothing matches (so new files are created as before).
+        try
+        {
+            if (Directory.Exists(dir))
+            {
+                var key = NormalizeSessionKey(sessionName);
+                string? best = null;
+                long bestLength = -1;
+                foreach (var candidate in Directory.EnumerateFiles(dir, "*.txt"))
+                {
+                    if (NormalizeSessionKey(Path.GetFileNameWithoutExtension(candidate)) != key)
+                        continue;
+                    var length = new FileInfo(candidate).Length;
+                    if (length > bestLength)
+                    {
+                        bestLength = length;
+                        best = candidate;
+                    }
+                }
+                if (best != null) return best;
+            }
+        }
+        catch { /* fall back to the exact path */ }
+
+        return exact;
+    }
+
+    /// <summary>Lowercase, drop non-alphanumerics, and drop a trailing "resident".</summary>
+    private static string NormalizeSessionKey(string name)
+    {
+        var chars = name.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray();
+        var key = new string(chars);
+        return key.EndsWith("resident", StringComparison.Ordinal)
+            ? key[..^"resident".Length]
+            : key;
     }
 
     /// <summary>
