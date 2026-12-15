@@ -1109,7 +1109,9 @@ namespace Radegast
         {
             if (sit)
             {
-                if (!instance.RLV.Enabled || instance.RLV.Permissions.CanSit())
+                // RLV is only assigned after async COF initialization completes;
+                // treat not-yet-initialized as disabled rather than crashing.
+                if (instance.RLV == null || !instance.RLV.Enabled || instance.RLV.Permissions.CanSit())
                 {
                     Sitting = true;
                     Client.Self.RequestSit(target, Vector3.Zero);
@@ -1123,7 +1125,7 @@ namespace Radegast
             }
             else // stand
             {
-                if (!instance.RLV.Enabled || instance.RLV.Permissions.CanUnsit())
+                if (instance.RLV == null || !instance.RLV.Enabled || instance.RLV.Permissions.CanUnsit())
                 {
                     Sitting = false;
                     Client.Self.Stand();
