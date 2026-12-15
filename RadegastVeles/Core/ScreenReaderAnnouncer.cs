@@ -96,6 +96,21 @@ public sealed class ScreenReaderAnnouncer : IDisposable
         Dispatch(vm.AnnouncementText, AnnouncementKind.Notification, AnnouncementPriority.Urgent);
     }
 
+    /// <summary>Speak caret-echo feedback for caret movement/editing in a text box
+    /// (issue #227 interim workaround - Avalonia's TextBoxAutomationPeer has no
+    /// TextPattern, so the screen reader cannot arrow through text itself and Veles
+    /// speaks the character/word/line at the resulting caret instead). Gated only on
+    /// the master <c>accessibility_announce_to_screen_reader</c> setting - there is no
+    /// per-kind opt-out, since this is direct feedback for the user's own keystrokes,
+    /// not background chatter. Dispatched Urgent so backends interrupt the previous
+    /// echo (the prism backend maps Urgent to interrupt) instead of queuing up behind it.</summary>
+    public void AnnounceCaretEcho(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        if (!GetBoolSetting("accessibility_announce_to_screen_reader", false)) return;
+        Dispatch(text, AnnouncementKind.CaretEcho, AnnouncementPriority.Urgent);
+    }
+
     private bool ShouldConsider(ChatLine line)
     {
         if (line.Type is ChatLineType.Self or ChatLineType.History or ChatLineType.DateSeparator) return false;
