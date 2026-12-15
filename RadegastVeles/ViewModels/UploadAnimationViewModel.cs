@@ -76,6 +76,19 @@ public partial class UploadAnimationViewModel : ObservableObject, IDisposable
 
     public void LoadFile(string filePath)
     {
+        // BVH is a motion-capture interchange format, not Second Life's animation wire
+        // format -- its raw bytes uploaded as AssetType.Animation would be invalid
+        // in-world. Reject here so a .bvh picked via the dialog's "All files" entry
+        // (the filter alone can't exclude it) never reaches the upload. Same
+        // clear-data + log + UpdateCanUpload posture as LoadFile's catch path below.
+        if (string.Equals(Path.GetExtension(filePath), ".bvh", StringComparison.OrdinalIgnoreCase))
+        {
+            _uploadData = null;
+            UpdateCanUpload();
+            AppendLog(".bvh animations are not supported for upload; use a .sla file.");
+            return;
+        }
+
         _fileName = filePath;
         IsLoading = true;
         _uploadData = null;

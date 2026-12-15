@@ -37,6 +37,10 @@ public partial class TextureViewerViewModel : ObservableObject, IDisposable
 
     public ItemMetadataViewModel? Metadata { get; }
 
+    /// <summary>The viewed texture's asset UUID, for copy-to-clipboard. Mirrors
+    /// <see cref="ItemMetadataViewModel.AssetIdText"/>'s naming.</summary>
+    public string AssetIdText => _assetId.ToString();
+
     [ObservableProperty] private string _textureName = string.Empty;
     [ObservableProperty] private string _statusText = "Loading...";
     [ObservableProperty] private bool _isLoading = true;
@@ -46,6 +50,7 @@ public partial class TextureViewerViewModel : ObservableObject, IDisposable
     [ObservableProperty] private Bitmap? _textureBitmap;
 
     public event EventHandler? SaveToFileRequested;
+    public event EventHandler? CopyUuidRequested;
 
     public TextureViewerViewModel(RadegastInstanceAvalonia instance, InventoryTexture item)
         : this(instance, (InventoryItem)item) { }
@@ -104,6 +109,9 @@ public partial class TextureViewerViewModel : ObservableObject, IDisposable
 
     [RelayCommand]
     private void SaveToFile() => SaveToFileRequested?.Invoke(this, EventArgs.Empty);
+
+    [RelayCommand]
+    private void CopyUuid() => CopyUuidRequested?.Invoke(this, EventArgs.Empty);
 
     public void Dispose() => Metadata?.Dispose();
 }

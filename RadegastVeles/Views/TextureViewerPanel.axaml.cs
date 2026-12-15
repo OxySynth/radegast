@@ -18,10 +18,13 @@
  */
 
 using System;
+using System.IO;
 using Avalonia.Controls;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Radegast.Veles.ViewModels;
+using SkiaSharp;
 
 namespace Radegast.Veles.Views;
 
@@ -45,6 +48,7 @@ public partial class TextureViewerPanel : UserControl
         if (_vm == null) return;
 
         _vm.SaveToFileRequested += OnSaveToFileRequested;
+        _vm.CopyUuidRequested += OnCopyUuidRequested;
 
         var btnDetach = this.FindControl<Button>("BtnDetach");
         if (btnDetach != null) btnDetach.Click += (_, _) => DetachRequested?.Invoke(this, EventArgs.Empty);
@@ -57,6 +61,7 @@ public partial class TextureViewerPanel : UserControl
     {
         base.OnUnloaded(e);
         if (_vm != null) _vm.SaveToFileRequested -= OnSaveToFileRequested;
+        if (_vm != null) _vm.CopyUuidRequested -= OnCopyUuidRequested;
         _vm?.Dispose();
     }
 
@@ -71,7 +76,12 @@ public partial class TextureViewerPanel : UserControl
         {
             Title = "Save Texture",
             SuggestedFileName = _vm.TextureName + ".png",
-            FileTypeChoices = [new FilePickerFileType("PNG Image") { Patterns = ["*.png"] }]
+            FileTypeChoices =
+            [
+                new FilePickerFileType("PNG Image") { Patterns = ["*.png"] },
+                new FilePickerFileType("JPEG Image") { Patterns = ["*.jpg", "*.jpeg"] },
+                new FilePickerFileType("BMP Image") { Patterns = ["*.bmp"] }
+            ]
         });
 
         if (file == null) return;
@@ -79,8 +89,61 @@ public partial class TextureViewerPanel : UserControl
         try
         {
             await using var stream = await file.OpenWriteAsync();
-            _vm.TextureBitmap.Save(stream, Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
+            // Format follows the chosen file's extension (the picker appends the selected
+            // type's extension when the user types none), not the picker's type choice.
+            // No TGA: SKEncodedImageFormat has no Tga member in the referenced SkiaSharp.
+            var ext = Path.GetExtension(file.Path.LocalPath);
+            if (string.Equals(ext, ".bmp", StringComparison.OrdinalIgnoreCase))
+                SaveAsBmp(_vm.TextureBitmap, stream);
+            else if (string.Equals(ext, ".jpg", StringComparison.OrdinalIgnoreCase)
+                     || string.Equals(ext, ".jpeg", StringComparison.OrdinalIgnoreCase))
+                _vm.TextureBitmap.Save(stream, Avalonia.Media.Imaging.JpegBitmapEncoderOptions.Default);
+            else
+                _vm.TextureBitmap.Save(stream, Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
+            _vm.StatusText = $"Saved {Path.GetFileName(file.Path.LocalPath)}.";
         }
-        catch { }
+        catch (Exception ex)
+        {
+            _vm.StatusText = $"Save failed: {ex.Message}";
+        }
+    }
+
+    private static void SaveAsBmp(Avalonia.Media.Imaging.Bitmap bitmap, Stream stream)
+    {
+        // Avalonia's Bitmap.Save only offers PNG/JPEG encoder options (no BMP), so
+        // round-trip through PNG into SkiaSharp's BMP encoder -- the same
+        // SKBitmap.Encode(SKEncodedImageFormat...) pattern as UploadImageViewModel.
+        using var png = new MemoryStream();
+        bitmap.Save(png, Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
+        png.Position = 0;
+        using var skBitmap = SKBitmap.Decode(png)
+            ?? throw new InvalidOperationException("Failed to decode texture for BMP export.");
+        using var encoded = skBitmap.Encode(SKEncodedImageFormat.Bmp, 100)
+            ?? throw new InvalidOperationException("Failed to encode texture as BMP.");
+        var bytes = encoded.ToArray();
+        stream.Write(bytes, 0, bytes.Length);
+    }
+
+    private async void OnCopyUuidRequested(object? sender, EventArgs e)
+    {
+        if (_vm == null) return;
+
+        // Same clipboard pattern as ChatPanel/AboutWindow: TopLevel clipboard + SetTextAsync.
+        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+        if (clipboard == null)
+        {
+            _vm.StatusText = "Clipboard unavailable.";
+            return;
+        }
+
+        try
+        {
+            await clipboard.SetTextAsync(_vm.AssetIdText);
+            _vm.StatusText = "UUID copied to clipboard.";
+        }
+        catch (Exception ex)
+        {
+            _vm.StatusText = $"Copy UUID failed: {ex.Message}";
+        }
     }
 }
