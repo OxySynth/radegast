@@ -19,9 +19,11 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using Avalonia.Platform.Storage;
 using LibreMetaverse;
+using Radegast.Automation;
 using Radegast.Veles.PluginApi;
 
 namespace Veles.Plugin.Automation;
@@ -34,7 +36,6 @@ namespace Veles.Plugin.Automation;
 public sealed class AutomationPlugin : IVelesPlugin
 {
     private IPluginContext _ctx = null!;
-    private Timer? _autoSitTimer;
     private Timer? _pseudoHomeTimer;
     private bool _disposed;
 
@@ -44,9 +45,8 @@ public sealed class AutomationPlugin : IVelesPlugin
     private string _rulesFilePath = string.Empty;
 
     // ── AutoSit state ──────────────────────────────────────────────
-    private bool _autoSitEnabled;
-    private UUID _autoSitTarget = UUID.Zero;
-    private string _autoSitTargetName = string.Empty;
+    // Owned by the core Radegast.Automation.AutoSit (Instance.State.AutoSit);
+    // this plugin only fronts it with commands/menu/preferences UI.
 
     // ── PseudoHome state ───────────────────────────────────────────
     private bool _pseudoHomeEnabled;
@@ -73,10 +73,7 @@ public sealed class AutomationPlugin : IVelesPlugin
 
         LoadSettings();
 
-        // AutoSit timer (10s interval)
-        _autoSitTimer = new Timer(_ => TryAutoSit(), null,
-            _autoSitEnabled ? TimeSpan.Zero : Timeout.InfiniteTimeSpan,
-            TimeSpan.FromSeconds(10));
+        // (AutoSit timing is handled by the core AutoSit retry timer.)
 
         // PseudoHome timer (5s interval)
         _pseudoHomeTimer = new Timer(_ => TryPseudoHome(), null,
@@ -85,7 +82,7 @@ public sealed class AutomationPlugin : IVelesPlugin
 
         // Commands
         _ctx.RegisterCommand("autosit", "Manage AutoSit",
-            "autosit on|off|status|set <uuid> [name]",
+            "autosit on|off|toggle|status|list|set <uuid> [name]|add <uuid> [name]|remove <uuid>",
             OnAutoSitCommand);
 
         _ctx.RegisterCommand("pseudohome", "Manage PseudoHome",
@@ -131,18 +128,24 @@ public sealed class AutomationPlugin : IVelesPlugin
         UI.AutoSitPanel? autoSitPanel = null;
         _ctx.AddPreferenceTab(new PluginPreferenceTab(
             "autosit_settings", "AutoSit",
-            () => autoSitPanel = new UI.AutoSitPanel(_ctx, _autoSitEnabled, _autoSitTarget, _autoSitTargetName))
+            () => autoSitPanel = new UI.AutoSitPanel(
+                _ctx,
+                CoreAutoSit?.Enabled ?? false,
+                CoreAutoSit?.Targets ?? new List<(UUID Id, string Name)>()))
         {
             OnApply = () =>
             {
                 if (autoSitPanel == null) return;
-                _autoSitEnabled = autoSitPanel.Enabled;
-                _autoSitTarget = UUID.TryParse(autoSitPanel.TargetText, out var id) ? id : UUID.Zero;
-                _autoSitTargetName = autoSitPanel.TargetName;
-                UpdateAutoSitTimer();
-                SaveSettings();
-                _ctx.LogToChat($"[AutoSit] {(_autoSitEnabled ? "Enabled" : "Disabled")}" +
-                    (_autoSitTarget != UUID.Zero ? $", target {_autoSitTargetName}" : ""));
+                var coreAutoSit = CoreAutoSit;
+                if (coreAutoSit == null)
+                {
+                    _ctx.LogToChat("[AutoSit] Core AutoSit is not available.");
+                    return;
+                }
+                coreAutoSit.SetTargets(autoSitPanel.Targets);
+                coreAutoSit.Enabled = autoSitPanel.Enabled;
+                _ctx.LogToChat($"[AutoSit] {(coreAutoSit.Enabled ? "Enabled" : "Disabled")}, " +
+                    $"{coreAutoSit.Targets.Count} target(s).");
             }
         });
 
@@ -168,7 +171,6 @@ public sealed class AutomationPlugin : IVelesPlugin
         if (_disposed) return;
         _disposed = true;
         _ruleEngine?.Dispose();
-        _autoSitTimer?.Dispose();
         _pseudoHomeTimer?.Dispose();
     }
 
@@ -176,10 +178,7 @@ public sealed class AutomationPlugin : IVelesPlugin
 
     private void LoadSettings()
     {
-        _autoSitEnabled = _ctx.GetSetting("autosit_enabled") == "true";
-        var sitTarget = _ctx.GetSetting("autosit_target");
-        _autoSitTarget = sitTarget != null && UUID.TryParse(sitTarget, out var id) ? id : UUID.Zero;
-        _autoSitTargetName = _ctx.GetSetting("autosit_target_name") ?? string.Empty;
+        MigrateLegacyAutoSitSettings();
 
         _pseudoHomeEnabled = _ctx.GetSetting("pseudohome_enabled") == "true";
         _pseudoHomeRegion = _ctx.GetSetting("pseudohome_region") ?? string.Empty;
@@ -199,10 +198,6 @@ public sealed class AutomationPlugin : IVelesPlugin
 
     private void SaveSettings()
     {
-        _ctx.SetSetting("autosit_enabled", _autoSitEnabled ? "true" : "false");
-        _ctx.SetSetting("autosit_target", _autoSitTarget.ToString());
-        _ctx.SetSetting("autosit_target_name", _autoSitTargetName);
-
         _ctx.SetSetting("pseudohome_enabled", _pseudoHomeEnabled ? "true" : "false");
         _ctx.SetSetting("pseudohome_region", _pseudoHomeRegion);
         _ctx.SetSetting("pseudohome_position", _pseudoHomePosition.ToString());
@@ -213,68 +208,152 @@ public sealed class AutomationPlugin : IVelesPlugin
     }
 
     // ── AutoSit ────────────────────────────────────────────────────
+    // Delegated to the core AutoSit (Instance.State.AutoSit) so the plugin
+    // commands/menu/preferences share state with the core settings and the
+    // quick-toggle hotkey.
 
-    private void TryAutoSit()
+    private AutoSit? CoreAutoSit
     {
-        if (!_autoSitEnabled || _autoSitTarget == UUID.Zero) return;
+        get
+        {
+            try { return _ctx.Instance.State.AutoSit; }
+            catch { return null; }
+        }
+    }
+
+    /// <summary>
+    /// One-time migration of the plugin's former private AutoSit settings
+    /// (autosit_enabled/autosit_target/autosit_target_name) into the core
+    /// AutoSit preferences. Runs from LoadSettings (attach + connect); the
+    /// legacy keys are cleared once migrated so clearing all core targets
+    /// later does not resurrect the old single target on reconnect.
+    /// </summary>
+    private void MigrateLegacyAutoSitSettings()
+    {
+        var legacyEnabled = _ctx.GetSetting("autosit_enabled");
+        var legacyTarget = _ctx.GetSetting("autosit_target");
+        var legacyName = _ctx.GetSetting("autosit_target_name") ?? string.Empty;
+        if (legacyEnabled == null && legacyTarget == null) return;
+
+        // Core client settings only exist once login is under way; LoadSettings
+        // runs again on Connected, so simply retry then.
         if (!_ctx.Client.Network.Connected) return;
 
-        var state = _ctx.Instance.State;
-        if (!state.IsSitting)
+        var coreAutoSit = CoreAutoSit;
+        if (coreAutoSit == null) return;
+
+        if (UUID.TryParse(legacyTarget ?? string.Empty, out var id) && id != UUID.Zero && coreAutoSit.Targets.Count == 0)
         {
-            state.SetSitting(true, _autoSitTarget);
+            coreAutoSit.AddTarget(id, legacyName);
+            if (legacyEnabled == "true") coreAutoSit.Enabled = true;
         }
+
+        _ctx.SetSetting("autosit_enabled", string.Empty);
+        _ctx.SetSetting("autosit_target", string.Empty);
+        _ctx.SetSetting("autosit_target_name", string.Empty);
     }
 
     private void ToggleAutoSit()
     {
-        _autoSitEnabled = !_autoSitEnabled;
-        UpdateAutoSitTimer();
-        SaveSettings();
-        _ctx.LogToChat($"[AutoSit] {(_autoSitEnabled ? "Enabled" : "Disabled")}");
+        var coreAutoSit = CoreAutoSit;
+        if (coreAutoSit == null)
+        {
+            _ctx.LogToChat("[AutoSit] Core AutoSit is not available.");
+            return;
+        }
+        bool nowEnabled = coreAutoSit.ToggleEnabled();
+        _ctx.LogToChat($"[AutoSit] {(nowEnabled ? "Enabled" : "Disabled")}");
     }
 
-    private void UpdateAutoSitTimer()
+    private static void WriteAutoSitTargets(AutoSit coreAutoSit, Action<string> writeLine)
     {
-        _autoSitTimer?.Change(
-            _autoSitEnabled ? TimeSpan.Zero : Timeout.InfiniteTimeSpan,
-            TimeSpan.FromSeconds(10));
+        writeLine($"[AutoSit] Enabled={coreAutoSit.Enabled}, Targets={coreAutoSit.Targets.Count}");
+        if (coreAutoSit.Targets.Count == 0)
+        {
+            writeLine("  (no targets)");
+            return;
+        }
+        foreach (var target in coreAutoSit.Targets)
+            writeLine($"  - {target.Id} ({target.Name})");
     }
 
     private void OnAutoSitCommand(string[] args, Action<string> writeLine)
     {
-        if (args.Length == 0) { writeLine("Usage: autosit on|off|status|set <uuid> [name]"); return; }
+        const string usage = "Usage: autosit on|off|toggle|status|list|set <uuid> [name]|add <uuid> [name]|remove <uuid>";
+        if (args.Length == 0) { writeLine(usage); return; }
+
+        var coreAutoSit = CoreAutoSit;
+        if (coreAutoSit == null)
+        {
+            writeLine("[AutoSit] Core AutoSit is not available.");
+            return;
+        }
 
         switch (args[0].ToLowerInvariant())
         {
             case "on":
-                _autoSitEnabled = true;
-                UpdateAutoSitTimer();
-                SaveSettings();
-                writeLine("[AutoSit] Enabled.");
+                coreAutoSit.Enabled = true;
+                writeLine($"[AutoSit] Enabled. ({coreAutoSit.Targets.Count} target(s))");
                 break;
             case "off":
-                _autoSitEnabled = false;
-                UpdateAutoSitTimer();
-                SaveSettings();
+                coreAutoSit.Enabled = false;
                 writeLine("[AutoSit] Disabled.");
                 break;
+            case "toggle":
+            {
+                bool nowEnabled = coreAutoSit.ToggleEnabled();
+                writeLine($"[AutoSit] {(nowEnabled ? "Enabled" : "Disabled")}.");
+                break;
+            }
             case "status":
-                writeLine($"[AutoSit] Enabled={_autoSitEnabled}, Target={_autoSitTarget} ({_autoSitTargetName})");
+            case "list":
+                WriteAutoSitTargets(coreAutoSit, writeLine);
                 break;
             case "set":
-                if (args.Length < 2 || !UUID.TryParse(args[1], out var uuid))
+                if (args.Length < 2 || !UUID.TryParse(args[1], out var setId))
                 {
                     writeLine("Usage: autosit set <uuid> [name]");
                     return;
                 }
-                _autoSitTarget = uuid;
-                _autoSitTargetName = args.Length > 2 ? string.Join(" ", args[2..]) : string.Empty;
-                SaveSettings();
-                writeLine($"[AutoSit] Target set to {_autoSitTarget} ({_autoSitTargetName})");
+                var setName = args.Length > 2 ? string.Join(" ", args[2..]) : string.Empty;
+                coreAutoSit.SetTargets(new List<(UUID Id, string Name)> { (setId, setName) });
+                writeLine($"[AutoSit] Target set to {setId} ({setName})");
+                break;
+            case "add":
+                if (args.Length < 2 || !UUID.TryParse(args[1], out var addId))
+                {
+                    writeLine("Usage: autosit add <uuid> [name]");
+                    return;
+                }
+                var addName = args.Length > 2 ? string.Join(" ", args[2..]) : string.Empty;
+                bool alreadyListed = coreAutoSit.Targets.Any(t => t.Id == addId);
+                if (coreAutoSit.AddTarget(addId, addName))
+                {
+                    writeLine(alreadyListed
+                        ? $"[AutoSit] Updated target {addId} ({addName})"
+                        : $"[AutoSit] Added target {addId} ({addName})");
+                }
+                else if (alreadyListed)
+                {
+                    writeLine($"[AutoSit] Target {addId} is already listed.");
+                }
+                else
+                {
+                    writeLine("[AutoSit] Could not add target (core settings unavailable?).");
+                }
+                break;
+            case "remove":
+                if (args.Length < 2 || !UUID.TryParse(args[1], out var removeId))
+                {
+                    writeLine("Usage: autosit remove <uuid>");
+                    return;
+                }
+                writeLine(coreAutoSit.RemoveTarget(removeId)
+                    ? $"[AutoSit] Removed target {removeId}."
+                    : $"[AutoSit] Target {removeId} is not listed.");
                 break;
             default:
-                writeLine("Usage: autosit on|off|status|set <uuid> [name]");
+                writeLine(usage);
                 break;
         }
     }
@@ -296,11 +375,9 @@ public sealed class AutomationPlugin : IVelesPlugin
         {
             _ = _ctx.Client.Self.TeleportAsync(_pseudoHomeRegion, _pseudoHomePosition);
         }
-        else
-        {
-            // Already home, disable timer until next check cycle
-            _pseudoHomeTimer?.Change(Timeout.InfiniteTimeSpan, TimeSpan.FromSeconds(5));
-        }
+        // Already home: do nothing. The timer is periodic (5s), so it will
+        // fire again on the next cycle and catch any later drift. Re-arming
+        // it with Timeout.InfiniteTimeSpan here would stop it permanently.
     }
 
     private void TogglePseudoHome()
@@ -350,6 +427,9 @@ public sealed class AutomationPlugin : IVelesPlugin
                 _pseudoHomePosition = _ctx.Client.Self.SimPosition;
                 if (args.Length > 1 && uint.TryParse(args[1], out var tol))
                     _pseudoHomeTolerance = Math.Clamp(tol, 1, 256);
+                // (Re)arm the 5s drift-watch so a newly set home is actually
+                // watched (no-op/disabled if PseudoHome is off).
+                UpdatePseudoHomeTimer();
                 SaveSettings();
                 writeLine($"[PseudoHome] Home set to {_pseudoHomeRegion} {_pseudoHomePosition} (tol={_pseudoHomeTolerance})");
                 break;
@@ -467,7 +547,6 @@ public sealed class AutomationPlugin : IVelesPlugin
             }
         }
         LoadSettings();
-        UpdateAutoSitTimer();
         UpdatePseudoHomeTimer();
         // Re-start the rule engine after reconnect so its event handlers are live.
         _ruleEngine?.Stop();
