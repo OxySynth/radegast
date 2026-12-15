@@ -83,7 +83,52 @@ namespace Radegast.Core.RLV
 
             if (attachmentsToAttach.Count > 0)
             {
-                await instance.COF.AttachAsync(attachmentsToAttach, cancellationToken);
+                // Attach in parallel across attachment points. Within a point,
+                // items are attached sequentially in input order so same-point
+                // replacement semantics are preserved. The batch
+                // COF.AttachAsync(list) path attaches sequentially upstream and
+                // has no per-point batching yet, hence the single-item calls.
+                var attachmentsByPoint = new Dictionary<AttachmentPoint, List<(InventoryItem Item, AttachmentPoint Point, bool Replace)>>();
+                foreach (var attachment in attachmentsToAttach)
+                {
+                    if (!attachmentsByPoint.TryGetValue(attachment.Point, out var group))
+                    {
+                        group = new List<(InventoryItem Item, AttachmentPoint Point, bool Replace)>();
+                        attachmentsByPoint[attachment.Point] = group;
+                    }
+                    group.Add(attachment);
+                }
+
+                using var attachSemaphore = new SemaphoreSlim(8);
+                var groupTasks = attachmentsByPoint.Values.Select(async group =>
+                {
+                    await attachSemaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        foreach (var (item, point, replace) in group)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            try
+                            {
+                                await instance.COF.AttachAsync(item, point, replace, cancellationToken).ConfigureAwait(false);
+                            }
+                            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                            {
+                                throw;
+                            }
+                            catch (Exception ex)
+                            {
+                                Logger.Warn($"RLV AttachAsync: failed to attach '{item.Name}' ({item.UUID}) at {point}", ex);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        attachSemaphore.Release();
+                    }
+                });
+
+                await Task.WhenAll(groupTasks).ConfigureAwait(false);
             }
         }
 
