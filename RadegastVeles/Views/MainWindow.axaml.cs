@@ -22,6 +22,7 @@ using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Linq;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -61,6 +62,7 @@ public partial class MainWindow : Window
     private Window? _marketplaceWindow;
     private ReconnectWindow? _reconnectWindow;
     private PluginManagerWindow? _pluginManagerWindow;
+    private PanelHostWindow? _mediaWindow;
 
     public event EventHandler? LogoutRequested;
 
@@ -89,6 +91,8 @@ public partial class MainWindow : Window
         _session.Instance.PluginManager.MenuItems.CollectionChanged       += OnPluginMenuItemsChanged;
         _session.Instance.PluginManager.PreferenceTabs.CollectionChanged   += OnPluginMenuItemsChanged;
         RebuildPluginMenuItems();
+
+        UpdateAccessLevelChecks();
 
         KeyDownEvent.AddClassHandler<TopLevel>(OnGlobalKeyDown, handledEventsToo: false);
         KeyUpEvent.AddClassHandler<TopLevel>(OnGlobalKeyUp, handledEventsToo: false);
@@ -134,6 +138,9 @@ public partial class MainWindow : Window
 
         _pluginManagerWindow?.Close();
         _pluginManagerWindow = null;
+
+        _mediaWindow?.Close();
+        _mediaWindow = null;
 
         // Re-dock any detached panels so their controls are released properly. The app is
         // shutting down, so suppress Scene Viewer's usual "reopen docked" reaction to its
@@ -540,6 +547,52 @@ public partial class MainWindow : Window
         _session.Instance.Client.Self.RequestTeleport(LibreMetaverse.UUID.Zero);
     }
 
+    private void OnSetHomeClick(object? sender, RoutedEventArgs e)
+        => _session.Instance.Client.Self.SetHome();
+
+    private void OnStopAllAnimationsClick(object? sender, RoutedEventArgs e)
+        => _session.Instance.State.StopAllAnimations();
+
+    private void OnAccessLevelPgClick(object? sender, RoutedEventArgs e)
+        => _ = SetAccessLevelAsync("PG");
+
+    private void OnAccessLevelMatureClick(object? sender, RoutedEventArgs e)
+        => _ = SetAccessLevelAsync("M");
+
+    private void OnAccessLevelAdultClick(object? sender, RoutedEventArgs e)
+        => _ = SetAccessLevelAsync("A");
+
+    // Mirrors legacy MainForm.setMaturityLevel: LibreMetaverse's
+    // AgentManager.SetAgentAccessAsync("PG"/"M"/"A") reports Success/NewLevel.
+    private async Task SetAccessLevelAsync(string level)
+    {
+        var res = await _session.Instance.Client.Self.SetAgentAccessAsync(level);
+        if (res.Success)
+        {
+            _session.Instance.ShowNotificationInChat(
+                $"Successfully changed maturity access level to {res.NewLevel}");
+            UpdateAccessLevelChecks();
+        }
+        else
+        {
+            _session.Instance.ShowNotificationInChat(
+                "Failed to change maturity access level.", ChatBufferTextStyle.Error);
+        }
+    }
+
+    // AgentManager.AgentAccess is the current level as "PG"/"M"/"A" (may be empty
+    // until the login reply populates it, in which case nothing is checked).
+    private void UpdateAccessLevelChecks()
+    {
+        var current = _session.Instance.Client.Self.AgentAccess;
+        if (this.FindControl<MenuItem>("AccessLevelPgItem") is { } pg)
+            pg.IsChecked = string.Equals(current, "PG", StringComparison.OrdinalIgnoreCase);
+        if (this.FindControl<MenuItem>("AccessLevelMatureItem") is { } mature)
+            mature.IsChecked = string.Equals(current, "M", StringComparison.OrdinalIgnoreCase);
+        if (this.FindControl<MenuItem>("AccessLevelAdultItem") is { } adult)
+            adult.IsChecked = string.Equals(current, "A", StringComparison.OrdinalIgnoreCase);
+    }
+
     private void OnAboutClick(object? sender, RoutedEventArgs e)
     {
         new AboutWindow().ShowDialog(this);
@@ -551,6 +604,12 @@ public partial class MainWindow : Window
     private void OnIssueTrackerClick(object? sender, RoutedEventArgs e) =>
         AboutWindow.OpenUrl("https://github.com/cinderblocks/radegast/issues");
 
+    private void OnAccessibilityGuideClick(object? sender, RoutedEventArgs e) =>
+        AboutWindow.OpenUrl("https://radegast.life/documentation/help/");
+
+    private void OnCheckForUpdatesClick(object? sender, RoutedEventArgs e) =>
+        VelesUpdateManager.CheckForUpdatesAtUserRequest();
+
     #region Panel Docking / Undocking
 
     private void OnUndockChatClick(object? sender, RoutedEventArgs e) => UndockPanel(0);
@@ -560,6 +619,45 @@ public partial class MainWindow : Window
     private void OnUndockInventoryClick(object? sender, RoutedEventArgs e) => UndockPanel(4);
     private void OnUndockFriendsClick(object? sender, RoutedEventArgs e) => UndockPanel(5);
     private void OnUndockGroupsClick(object? sender, RoutedEventArgs e) => UndockPanel(6);
+
+    // Media has no tab to dock back into (legacy showed it as a tab; Veles's tabs are
+    // fixed in MainViewModel, which this window cannot extend), so it opens as a fresh
+    // MediaPanel over the session's singleton MediaViewModel in a PanelHostWindow —
+    // the same hosting the floating Scene Viewer uses below. Closing it (native close
+    // or the host's Dock button) just dismisses it; the ViewModel is session-owned and
+    // is never disposed here.
+    private void OnShowMediaClick(object? sender, RoutedEventArgs e)
+    {
+        if (_mediaWindow is { IsVisible: true })
+        {
+            _mediaWindow.Activate();
+            return;
+        }
+
+        var panel = new MediaPanel { DataContext = _vm.Media };
+
+        _mediaWindow = new PanelHostWindow
+        {
+            Title = $"Radegast Veles - Media - {_session.AgentName}"
+        };
+        _mediaWindow.DockRequested += OnMediaHostDockRequested;
+        _mediaWindow.Closed += (_, _) =>
+        {
+            if (_mediaWindow != null)
+                _mediaWindow.DockRequested -= OnMediaHostDockRequested;
+            _mediaWindow = null;
+        };
+
+        _mediaWindow.Show(this);
+        _mediaWindow.SetPanel(panel);
+    }
+
+    private void OnMediaHostDockRequested(object? sender, EventArgs e)
+    {
+        if (sender is PanelHostWindow hostWindow)
+            hostWindow.DockRequested -= OnMediaHostDockRequested;
+        _mediaWindow = null;
+    }
 
     // Scene Viewer does NOT use the generic UndockPanel/DockPanel mechanism below. That
     // mechanism moves the tab's already-live Control into PanelHostWindow, which works fine

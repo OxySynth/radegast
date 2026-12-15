@@ -55,6 +55,8 @@
                         <Separator />
                         <MenuItem Header="Walk To"  Command="{Binding WalkToCommand}"
                                   IsVisible="{Binding IsRezzedObject}" />
+                        <MenuItem Header="Teleport To" Command="{Binding TeleportToCommand}"
+                                  IsVisible="{Binding IsRezzedObject}" />
                         <MenuItem Header="Turn To"  Command="{Binding TurnToCommand}" />
                         <MenuItem Header="{Binding PointButtonText}" Command="{Binding PointAtCommand}"
                                   IsVisible="{Binding IsRezzedObject}" />
@@ -114,6 +116,7 @@
                         <Button Content="Touch"    Command="{Binding TouchObjectCommand}"   Margin="{DynamicResource GutterRightBottom4}" MinWidth="68" AutomationProperties.Name="Touch object" />
                         <Button Content="{Binding SitButtonText}" Command="{Binding SitOnCommand}" Margin="{DynamicResource GutterRightBottom4}" MinWidth="68" AutomationProperties.Name="Sit on or stand up from object" />
                         <Button Content="Walk To"  Command="{Binding WalkToCommand}"        Margin="{DynamicResource GutterRightBottom4}" MinWidth="68" AutomationProperties.Name="Walk to object" />
+                        <Button Content="Teleport To" Command="{Binding TeleportToCommand}" Margin="{DynamicResource GutterRightBottom4}" MinWidth="68" AutomationProperties.Name="Teleport to object" />
                         <Button Content="Turn To"  Command="{Binding TurnToCommand}"        Margin="{DynamicResource GutterRightBottom4}" MinWidth="68" AutomationProperties.Name="Turn toward object" />
                         <Button Content="{Binding PointButtonText}" Command="{Binding PointAtCommand}" Margin="{DynamicResource GutterRightBottom4}" MinWidth="68" AutomationProperties.Name="Point at object" />
                         <Button Content="Contents" Command="{Binding ViewContentsCommand}" Margin="{DynamicResource GutterRightBottom4}" MinWidth="68" AutomationProperties.Name="View object contents" />

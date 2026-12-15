@@ -277,11 +277,9 @@ public sealed class AutomationPlugin : IVelesPlugin
         {
             _ = _ctx.Client.Self.TeleportAsync(_pseudoHomeRegion, _pseudoHomePosition);
         }
-        else
-        {
-            // Already home, disable timer until next check cycle
-            _pseudoHomeTimer?.Change(Timeout.InfiniteTimeSpan, TimeSpan.FromSeconds(5));
-        }
+        // Already home: do nothing. The timer is periodic (5s), so it will
+        // fire again on the next cycle and catch any later drift. Re-arming
+        // it with Timeout.InfiniteTimeSpan here would stop it permanently.
     }
 
     private void TogglePseudoHome()
@@ -331,6 +329,9 @@ public sealed class AutomationPlugin : IVelesPlugin
                 _pseudoHomePosition = _ctx.Client.Self.SimPosition;
                 if (args.Length > 1 && uint.TryParse(args[1], out var tol))
                     _pseudoHomeTolerance = Math.Clamp(tol, 1, 256);
+                // (Re)arm the 5s drift-watch so a newly set home is actually
+                // watched (no-op/disabled if PseudoHome is off).
+                UpdatePseudoHomeTimer();
                 SaveSettings();
                 writeLine($"[PseudoHome] Home set to {_pseudoHomeRegion} {_pseudoHomePosition} (tol={_pseudoHomeTolerance})");
                 break;

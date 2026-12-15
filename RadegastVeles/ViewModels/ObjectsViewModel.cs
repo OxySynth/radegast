@@ -74,6 +74,7 @@ public partial class ObjectsViewModel : ClientAwareViewModelBase
     [NotifyPropertyChangedFor(nameof(SelectedObjectMapId))]
     [NotifyPropertyChangedFor(nameof(IsRezzedObject))]
     [NotifyCanExecuteChangedFor(nameof(WalkToCommand))]
+    [NotifyCanExecuteChangedFor(nameof(TeleportToCommand))]
     [NotifyCanExecuteChangedFor(nameof(PointAtCommand))]
     private ObjectEntry? _selectedObject;
 
@@ -542,6 +543,16 @@ public partial class ObjectsViewModel : ClientAwareViewModelBase
         if (Client.Network.CurrentSim.ObjectsPrimitives.TryGetValue(SelectedObject.LocalId, out var prim))
         {
             _instance.State.WalkTo(prim);
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(IsRezzedObject))]
+    private void TeleportTo()
+    {
+        if (SelectedObject == null || Client.Network.CurrentSim == null) return;
+        if (Client.Network.CurrentSim.ObjectsPrimitives.TryGetValue(SelectedObject.LocalId, out var prim))
+        {
+            _instance.State.MoveTo(prim.Position, true);
         }
     }
 

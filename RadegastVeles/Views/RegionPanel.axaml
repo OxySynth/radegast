@@ -250,6 +250,27 @@
                 <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding DataCenter}" FontSize="12" />
             </Grid>
 
+            <Separator Margin="{DynamicResource GutterBottom10}" />
+
+            <!-- Restart Region: two-step inline confirm (legacy RegionInfo showed a modal Yes/No) -->
+            <Button Content="Restart Region"
+                    Command="{Binding BeginRestartRegionCommand}"
+                    IsVisible="{Binding !IsConfirmingRestart}"
+                    HorizontalAlignment="Left"
+                    AutomationProperties.Name="Restart region" />
+            <StackPanel IsVisible="{Binding IsConfirmingRestart}" Spacing="4">
+                <TextBlock Text="{Binding RestartConfirmText}" TextWrapping="Wrap"
+                           AutomationProperties.Name="Confirm region restart" />
+                <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingXS}">
+                    <Button Content="Restart Region"
+                            Command="{Binding ConfirmRestartRegionCommand}"
+                            AutomationProperties.Name="Confirm restart region" />
+                    <Button Content="Cancel"
+                            Command="{Binding CancelRestartRegionCommand}"
+                            AutomationProperties.Name="Cancel region restart" />
+                </StackPanel>
+            </StackPanel>
+
         </StackPanel>
     </ScrollViewer>
 </UserControl>

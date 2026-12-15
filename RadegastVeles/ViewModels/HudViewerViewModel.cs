@@ -51,6 +51,12 @@ public partial class HudViewerViewModel : ObservableObject, IDisposable
     private CancellationTokenSource?  _cts;
     private bool                      _disposed;
 
+    // Saved so SetViewport can re-submit (and restart flexi animation) without re-fetching
+    // if geometry was loaded before the viewport was attached -- mirrors
+    // PrimViewerViewModel's own _lastSubmission/_flexi pair.
+    private PrimRenderSubmission? _lastSubmission;
+    private FlexiPrimAnimator?    _flexi;
+
     // Monotonic build counter + last-applied-generation-per-face-slot map, guarding against
     // out-of-order texture-patch delivery across successive LoadHudAsync calls. A live HUD
     // menu script fires ObjectUpdate/TerseObjectUpdate on every prim in the linkset for trivial
@@ -138,6 +144,21 @@ public partial class HudViewerViewModel : ObservableObject, IDisposable
         _viewport.ShowSky = false;
         _viewport.Sky     = SkySettings.Studio;
         _viewport.FaceClicked += OnFaceClicked;
+
+        // If geometry was already loaded before the viewport was attached, send it now.
+        if (_lastSubmission != null)
+        {
+            _viewport.Submit(_lastSubmission);
+
+            // (Re)start flexi-prim animation if it was not started during LoadHudAsync
+            // because the viewport was not yet attached at that time. Mirrors
+            // PrimViewerViewModel.SetViewport exactly (self-driven ~30 Hz loop via Start()).
+            if (_flexi == null && _lastSubmission.FlexiPrims.Length > 0)
+            {
+                _flexi = new FlexiPrimAnimator(_lastSubmission, FlexiPrimAnimator.CreateSingleObjectScheduler(_viewport));
+                _flexi.Start();
+            }
+        }
     }
 
     // ── Commands ──────────────────────────────────────────────────────────────────
@@ -370,6 +391,22 @@ public partial class HudViewerViewModel : ObservableObject, IDisposable
                     _viewport?.SubmitFront(submission);
                 else
                     _viewport?.Submit(submission);
+                _lastSubmission = submission;
+
+                // Flexi-prim animation -- mirrors PrimViewerViewModel.LoadAsync's own
+                // lifecycle: dispose the previous animator, then construct + Start a new
+                // one for this submission. Done here, after Submit, so the animator's
+                // ticks only ever write against this submission's face list (on the UI
+                // thread, so successive builds' posts serialize their dispose/create).
+                // FlexiPrimAnimator.Start() is self-driven (~30 Hz); no manual per-frame
+                // Tick call site is needed, same as PrimViewer.
+                _flexi?.Dispose();
+                _flexi = null;
+                if (submission.FlexiPrims.Length > 0 && _viewport != null)
+                {
+                    _flexi = new FlexiPrimAnimator(submission, FlexiPrimAnimator.CreateSingleObjectScheduler(_viewport));
+                    _flexi.Start();
+                }
                 StatusText = $"Ready — {submission.Faces.Length} face(s), {prims.Count} prim(s).";
                 IsLoading  = false;
             });
@@ -534,6 +571,8 @@ public partial class HudViewerViewModel : ObservableObject, IDisposable
         Client.Objects.KillObjects -= OnKillObjects;
         if (_viewport != null)
             _viewport.FaceClicked -= OnFaceClicked;
+        _flexi?.Dispose();
+        _flexi = null;
         _retessCts?.Cancel();
         _retessCts?.Dispose();
         _retessCts = null;

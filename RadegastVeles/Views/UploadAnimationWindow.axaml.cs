@@ -44,7 +44,7 @@ public partial class UploadAnimationWindow : Window
                 AllowMultiple = false,
                 FileTypeFilter =
                 [
-                    new FilePickerFileType("BVH animation files") { Patterns = ["*.bvh"] },
+                    new FilePickerFileType("Second Life Animation") { Patterns = ["*.sla"] },
                     new FilePickerFileType("All files") { Patterns = ["*.*"] }
                 ]
             });

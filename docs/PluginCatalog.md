@@ -23,6 +23,7 @@ install, enable, and configure plugins.
 - [Import/Export](#importexport) — save objects, animations, sounds, textures, wearables to disk and back
 - [Macros](#macros) — record and replay named sequences of in-world actions
 - [Screen Reader](#screen-reader) — reads chat, IMs and notifications aloud through your screen reader
+- [Simple Builder](#simple-builder) — creates basic prims (box, sphere, cylinder, …) in front of your avatar
 
 ---
 
@@ -327,3 +328,30 @@ you.
 
 > No external service or credentials involved — announcements go only to
 > the screen reader or speech engine on your own computer.
+
+---
+
+## Simple Builder
+
+*Source: `plugins/Veles.Plugin.SimpleBuilder/`*
+
+Creates a new basic prim in front of your avatar — the create half of the
+Legacy Radegast "Build Prims" plugin. (Editing a prim's position, rotation
+and scale after creating it is already covered by the core Objects panel.)
+
+Open it from **Plugins → Simple Builder…**: pick Box, Sphere, Cylinder,
+Torus, Prism or Tube, set the size (metres) and how far in front of you to
+rez it, optionally name it, and click the shape button. The same thing is
+available from chat:
+
+```
+buildprim <box|sphere|cylinder|torus|prism|tube> [size] [name...]
+```
+
+The prim is rezzed about 2 m in front of you (adjustable distance in the
+window), at the same identity rotation Legacy used. If you don't have rez
+rights where you're standing, the build times out after 10 seconds and
+reports it instead of hanging.
+
+> No settings, no external service — just normal in-world prim creation,
+> with the usual land permissions applying.

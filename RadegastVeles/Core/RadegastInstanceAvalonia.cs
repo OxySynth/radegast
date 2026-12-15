@@ -202,6 +202,12 @@ public sealed partial class RadegastInstanceAvalonia : RadegastInstance
         NoticeArchive = new GroupNoticeArchiveService(this);
         AvatarRenderOverrides = new Rendering.AvatarRenderOverrideStore(GlobalSettings);
 
+        // Legacy chat commands (//follow, //go, //face, //find, //sit, //unsit,
+        // //tp, //siminfo, //pause). Shared Core only registers //help and
+        // //status, and the plugin loader blacklists this assembly, so without
+        // this those commands leaked to the simulator as literal chat.
+        LegacyCommands.Register(this);
+
         // Honour a user-configured texture-cache path stored by Preferences.
         var customCacheDir = GlobalSettings["texture_cache_dir"]?.AsString();
         if (!string.IsNullOrWhiteSpace(customCacheDir))
@@ -238,6 +244,7 @@ public sealed partial class RadegastInstanceAvalonia : RadegastInstance
         client.Self.ScriptDialog += Self_ScriptDialog;
         client.Self.ScriptQuestion += Self_ScriptQuestion;
         client.Self.LoadURL += Self_LoadURL;
+        client.Self.MoneyBalanceReply += Self_MoneyBalanceReply;
         client.Self.TeleportProgress += Self_TeleportProgress;
         client.Network.EventQueueRunning += Network_EventQueueRunning;
         NetCom.InstantMessageReceived += NetCom_InstantMessageReceived;
@@ -668,6 +675,7 @@ public sealed partial class RadegastInstanceAvalonia : RadegastInstance
         Client.Self.ScriptDialog -= Self_ScriptDialog;
         Client.Self.ScriptQuestion -= Self_ScriptQuestion;
         Client.Self.LoadURL -= Self_LoadURL;
+        Client.Self.MoneyBalanceReply -= Self_MoneyBalanceReply;
         Client.Self.TeleportProgress -= Self_TeleportProgress;
         Client.Network.EventQueueRunning -= Network_EventQueueRunning;
         NetCom.InstantMessageReceived -= NetCom_InstantMessageReceived;

@@ -151,6 +151,34 @@ public partial class PluginManagerViewModel : ObservableObject, IDisposable
         StatusText = $"Rescanned. {_manager.Plugins.Count} plugin(s) loaded.";
     }
 
+    /// <summary>
+    /// Load a single plugin assembly picked by the user (the "Load..." button).
+    /// <see cref="PluginManager.LoadPlugin"/> returns null rather than throwing when the
+    /// file is already loaded, blacklisted, or contains no valid plugin, so a null
+    /// result is reported in <see cref="StatusText"/> via the window's existing
+    /// status/error display. The plugin is only loaded, not started — use Start.
+    /// </summary>
+    public void LoadPlugin(string assemblyPath)
+    {
+        try
+        {
+            var loaded = _manager.LoadPlugin(assemblyPath);
+            RefreshList();
+            if (loaded == null)
+            {
+                StatusText = $"Could not load plugin \"{Path.GetFileName(assemblyPath)}\". It may already be loaded, be blacklisted, or not be a valid plugin assembly.";
+                return;
+            }
+
+            SelectedPlugin = Plugins.FirstOrDefault(p => p.Id == loaded.Id);
+            StatusText = $"Loaded: {loaded.Metadata.Name}";
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"Could not load plugin: {ex.Message}";
+        }
+    }
+
     [RelayCommand]
     private void OpenPluginFolder()
     {

@@ -267,14 +267,38 @@ public partial class FriendsViewModel : InstanceViewModelBase, IDisposable
 
     #region Network Events
 
+    // Legacy FriendsConsole.cs:323,341 gates the online/offline notifications on
+    // this pref (default on when unset, FriendsConsole.cs:64-67); the chat line
+    // highlight is friends_notification_highlight (default on, FriendsConsole.cs:69-72).
+    private bool ShowFriendsOnlineNotifications
+    {
+        get
+        {
+            var setting = _instance.GlobalSettings["show_friends_online_notifications"];
+            return setting.Type != LibreMetaverse.StructuredData.OSDType.Unknown ? setting.AsBoolean() : true;
+        }
+    }
+
+    private bool FriendsNotificationHighlight
+    {
+        get
+        {
+            var setting = _instance.GlobalSettings["friends_notification_highlight"];
+            return setting.Type != LibreMetaverse.StructuredData.OSDType.Unknown ? setting.AsBoolean() : true;
+        }
+    }
+
     private void Friends_FriendOnline(object? sender, FriendInfoEventArgs e)
     {
         var name = _instance.Names.Get(e.Friend.UUID, e.Friend.Name);
         var msg = $"{name} is online";
+        bool showNotifications = ShowFriendsOnlineNotifications;
+        bool highlight = FriendsNotificationHighlight;
         Dispatcher.UIThread.Post(() =>
         {
             UpdateFriendOnlineStatus(e.Friend.UUID, name, true);
-            _instance.ShowNotificationInChat(msg);
+            if (!showNotifications) return;
+            _instance.ShowNotificationInChat(msg, ChatBufferTextStyle.ObjectChat, highlight);
             VelesNotificationService.Show("Friend Online", msg,
                 Avalonia.Controls.Notifications.NotificationType.Information,
                 TimeSpan.FromSeconds(6));
@@ -285,10 +309,13 @@ public partial class FriendsViewModel : InstanceViewModelBase, IDisposable
     {
         var name = _instance.Names.Get(e.Friend.UUID, e.Friend.Name);
         var msg = $"{name} is offline";
+        bool showNotifications = ShowFriendsOnlineNotifications;
+        bool highlight = FriendsNotificationHighlight;
         Dispatcher.UIThread.Post(() =>
         {
             UpdateFriendOnlineStatus(e.Friend.UUID, name, false);
-            _instance.ShowNotificationInChat(msg);
+            if (!showNotifications) return;
+            _instance.ShowNotificationInChat(msg, ChatBufferTextStyle.ObjectChat, highlight);
             VelesNotificationService.Show("Friend Offline", msg,
                 Avalonia.Controls.Notifications.NotificationType.Information,
                 TimeSpan.FromSeconds(6));

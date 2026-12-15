@@ -39,6 +39,13 @@ public partial class KeyboardShortcutsViewModel : ObservableObject
         AddBuiltIn("Ctrl+Shift+Tab",  "Switch to previous tab");
         AddBuiltIn("Ctrl+Shift+H",    "Teleport Home");
         AddBuiltIn("Ctrl+Alt+D",      "Open Log Viewer / Debug Console");
+        AddBuiltIn("Alt+1",           "Switch to Chat tab");
+        AddBuiltIn("Alt+2",           "Switch to Friends tab");
+        AddBuiltIn("Alt+3",           "Switch to Groups tab");
+        AddBuiltIn("Alt+4",           "Switch to Inventory tab");
+        AddBuiltIn("Alt+5",           "Open Search");
+        AddBuiltIn("Alt+6",           "Switch to World Map tab");
+        AddBuiltIn("Alt+7",           "Switch to Objects tab");
         AddBuiltIn("LeftAlt (hold)",  "Push-to-Talk (default PTT key)");
 
         // ── Slash commands ───────────────────────────────────────────────

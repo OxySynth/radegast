@@ -41,6 +41,8 @@
             <Button Content="Stop All" Command="{Binding StopAllCommand}"
                     HorizontalAlignment="Stretch" AutomationProperties.Name="Stop all plugins" />
             <Separator Margin="0,4" />
+            <Button Content="Load..." Click="OnLoadPluginClick"
+                    HorizontalAlignment="Stretch" AutomationProperties.Name="Load plugin from file" />
             <Button Content="Rescan" Command="{Binding RescanCommand}"
                     HorizontalAlignment="Stretch" AutomationProperties.Name="Rescan plugin directory" />
             <Button Content="Open Folder" Command="{Binding OpenPluginFolderCommand}"

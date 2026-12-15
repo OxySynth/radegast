@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using LibreMetaverse;
@@ -235,6 +236,7 @@ public sealed class OllamaChatbotPlugin : IVelesPlugin
         if (!_enabled || !_respondToLocal) return;
         if (e.SourceType != ChatSourceType.Agent) return;
         if (e.SourceID == _ctx.Client.Self.AgentID) return;
+        if (IsMutedResident(e.SourceID)) return;
         if (e.Type is not (ChatType.Normal or ChatType.Shout or ChatType.Whisper)) return;
         if (string.IsNullOrWhiteSpace(e.Message)) return;
 
@@ -272,6 +274,7 @@ public sealed class OllamaChatbotPlugin : IVelesPlugin
     {
         if (!_enabled) return;
         if (e.IM.FromAgentID == _ctx.Client.Self.AgentID) return;
+        if (IsMutedResident(e.IM.FromAgentID)) return;
         if (string.IsNullOrWhiteSpace(e.IM.Message)) return;
 
         UUID fromId    = e.IM.FromAgentID;
@@ -380,6 +383,15 @@ public sealed class OllamaChatbotPlugin : IVelesPlugin
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// True if the sender is on the client's resident mute list, matching the
+    /// check Veles core uses for nearby chat (NearbyViewModel) and legacy Alice.
+    /// </summary>
+    private bool IsMutedResident(UUID agentId)
+        => agentId != UUID.Zero
+           && _ctx.Client.Self.MuteList.Values.Any(m =>
+               m.Type == MuteType.Resident && m.ID == agentId);
 
     private static string FirstName(string fullName)
         => fullName.Split(' ')[0];

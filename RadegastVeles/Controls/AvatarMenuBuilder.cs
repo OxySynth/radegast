@@ -104,6 +104,22 @@ public static class AvatarMenuBuilder
                         instance.State.MoveTo(sim, pos, false);
                 })
             });
+            menu.Items.Add(new MenuItem
+            {
+                Header = "Teleport To",
+                IsEnabled = isNearby,
+                Command = new RelayCommand(() =>
+                {
+                    var sim = instance.Client.Network.CurrentSim;
+                    if (sim != null && instance.State.TryGetCoarsePosition(sim, agentId, out var pos))
+                    {
+                        // Land next to, not on top of, the avatar (mirrors
+                        // SceneViewerViewModel.TeleportToAvatar's +2m offset).
+                        var dest = pos + new Vector3(2f, 0f, 0f);
+                        instance.State.MoveTo(sim, dest, true);
+                    }
+                })
+            });
             menu.Items.Add(new Separator());
             menu.Items.Add(new MenuItem
             {
