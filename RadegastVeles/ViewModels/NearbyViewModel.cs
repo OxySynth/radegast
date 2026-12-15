@@ -514,6 +514,17 @@ public partial class NearbyViewModel : TabViewModelBase, IChatContext
             return;
         }
 
+        // Script debug/error output (ChatType.Debug) is hidden when
+        // show_script_errors is explicitly off (legacy ChatTextManager.cs:274-277).
+        // Unset keeps showing it: neither legacy InitSettings nor Veles sets a
+        // default for this key, so showing preserves the previous behaviour.
+        if (e.Type == ChatType.Debug &&
+            _instance.GlobalSettings["show_script_errors"].Type != OSDType.Unknown &&
+            !_instance.GlobalSettings["show_script_errors"].AsBoolean())
+        {
+            return;
+        }
+
         // Determine style
         var lineType = e.SourceType switch
         {

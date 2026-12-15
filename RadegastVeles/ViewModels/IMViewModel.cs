@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading.Tasks;
@@ -55,6 +56,16 @@ public partial class IMViewModel : TabViewModelBase, IChatContext
     [ObservableProperty]
     private bool _showTimestamps;
 
+    // Agents already sent the busy/non-friend/always auto-response this VM lifetime
+    // (legacy: IMTextManager's per-tab AutoResponseSent flag, IMTextManager.cs:179).
+    private readonly HashSet<UUID> _autoRespondedTo = [];
+
+    // Agents already sent the RLV-blocked notice (legacy sent it on every blocked
+    // IM, IMTextManager.cs:149-164; Veles sends once per agent to avoid spam).
+    private readonly HashSet<UUID> _rlvBlockNotified = [];
+
+    private bool _dingOnAllIncoming;
+
     /// <inheritdoc/>
     public override string UnreadTabLabel => HasUnread ? "IMs, new messages" : "IMs";
 
@@ -91,6 +102,9 @@ public partial class IMViewModel : TabViewModelBase, IChatContext
     {
         var imTimestampsSetting = _instance.GlobalSettings["im_timestamps"];
         ShowTimestamps = imTimestampsSetting.Type != OSDType.Unknown ? imTimestampsSetting.AsBoolean() : true;
+        // Legacy default off (IMTextManager.cs:73-78).
+        var imDingAllSetting = _instance.GlobalSettings["im_ding_all"];
+        _dingOnAllIncoming = imDingAllSetting.Type != OSDType.Unknown ? imDingAllSetting.AsBoolean() : false;
         _instance.GlobalSettings.OnSettingChanged += Settings_OnSettingChanged;
 
         NetCom.InstantMessageReceived += NetCom_InstantMessageReceived;
@@ -106,8 +120,14 @@ public partial class IMViewModel : TabViewModelBase, IChatContext
 
     private void Settings_OnSettingChanged(object? sender, RadegastSettingsEventArgs e)
     {
-        if (e.Key != "im_timestamps") return;
-        Dispatcher.UIThread.Post(() => ShowTimestamps = e.Value?.AsBoolean() ?? true);
+        if (e.Key == "im_timestamps")
+        {
+            Dispatcher.UIThread.Post(() => ShowTimestamps = e.Value?.AsBoolean() ?? true);
+        }
+        else if (e.Key == "im_ding_all")
+        {
+            Dispatcher.UIThread.Post(() => _dingOnAllIncoming = e.Value?.AsBoolean() ?? false);
+        }
     }
 
     public override void Dispose()
@@ -161,6 +181,8 @@ public partial class IMViewModel : TabViewModelBase, IChatContext
         Dispatcher.UIThread.Post(() =>
         {
             Sessions.Clear();
+            _autoRespondedTo.Clear();
+            _rlvBlockNotified.Clear();
             SelectedSession = null;
             StatusText = "No conversations";
         });
@@ -210,7 +232,10 @@ public partial class IMViewModel : TabViewModelBase, IChatContext
         Sessions.Add(session);
         UpdateStatus();
         LoadSessionHistory(session);
-        PlayUISound(UISounds.IM);
+        // Legacy only dinged on new group tabs when group_im_sound was on
+        // (TabsConsole.cs:809-812; default on, Settings.cs:135).
+        if (type != IMSessionType.Group || GroupImSoundEnabled())
+            PlayUISound(UISounds.IM);
 
         // A group/conference session can be created from an incoming message rather than
         // OpenGroupIMSession, in which case it never becomes SelectedSession and would
@@ -418,6 +443,14 @@ public partial class IMViewModel : TabViewModelBase, IChatContext
 
         Sessions.Remove(session);
 
+        if (session.SessionType == IMSessionType.Personal)
+        {
+            // Legacy AutoResponseSent lived on the (now closed) IM tab, so closing
+            // the session re-arms the once-per-session auto-response for this agent.
+            _autoRespondedTo.Remove(session.TargetId);
+            _rlvBlockNotified.Remove(session.TargetId);
+        }
+
         if (Sessions.Count > 0)
             SelectedSession = Sessions[^1];
         else
@@ -432,6 +465,11 @@ public partial class IMViewModel : TabViewModelBase, IChatContext
 
     private void NetCom_InstantMessageReceived(object? sender, InstantMessageEventArgs e)
     {
+        // Drop IMs from muted residents entirely (no session/toast/sound or
+        // auto-response), matching legacy IMTextManager.cs:123-126.
+        if (Client.Self.MuteList.Values.Any(m => m.Type == MuteType.Resident && m.ID == e.IM.FromAgentID))
+            return;
+
         // This event is already marshalled to the UI thread by NetComAvalonia
         switch (e.IM.Dialog)
         {
@@ -500,16 +538,72 @@ public partial class IMViewModel : TabViewModelBase, IChatContext
         if (_instance.RLV?.Enabled == true &&
             !_instance.RLV.Permissions.CanReceiveIM(e.IM.Message, e.IM.FromAgentID.Guid))
         {
+            // Legacy IMTextManager.cs:149-164 replied to the sender that their IM
+            // was blocked. Veles still drops the message (no session is created);
+            // reply once per sender instead of on every blocked IM.
+            if (e.IM.FromAgentID != UUID.Zero && _rlvBlockNotified.Add(e.IM.FromAgentID))
+            {
+                NetCom.SendInstantMessage(
+                    "*** The Resident you messaged is prevented from reading your instant messages at the moment, please try again later.",
+                    e.IM.FromAgentID,
+                    Client.Self.AgentID ^ e.IM.FromAgentID);
+            }
             return;
         }
         var fromName = _instance.Names.Get(e.IM.FromAgentID, e.IM.FromAgentName);
         var session = GetOrCreateSession(Client.Self.AgentID ^ e.IM.FromAgentID, fromName, IMSessionType.Personal, e.IM.FromAgentID);
         var (imText, imType) = ParseMessagePose(e.IM.Message);
+        DingIfEnabled();
         AddMessage(session, new ChatLine(DateTime.Now, fromName, imText, imType, e.IM.FromAgentID));
         MarkUnreadIfNotSelected(session);
+        MaybeSendAutoResponse(session, e.IM);
         if (!IsActive)
             VelesNotificationService.Show(fromName, e.IM.Message,
                 onClick: () => NavigateToSessionRequested?.Invoke(session));
+    }
+
+    // Legacy IMTextManager.cs:179-206: once per session, reply with the configured
+    // auto-response when the matching condition holds (0=WhenBusy, 1=WhenFromNonFriend,
+    // 2=Always; Settings.cs:35-40). Sending via NetCom echoes the reply into the
+    // session via NetCom_InstantMessageSent, like legacy's PrintIM echo (:204).
+    private void MaybeSendAutoResponse(IMSession session, InstantMessage im)
+    {
+        var fromId = im.FromAgentID;
+        if (fromId == UUID.Zero || im.FromAgentName == "Second Life") return;
+        if (_autoRespondedTo.Contains(fromId)) return;
+
+        var typeSetting = _instance.GlobalSettings["auto_response_type"];
+        int autoType = typeSetting.Type != OSDType.Unknown ? typeSetting.AsInteger() : 0;
+
+        bool autoRespond = autoType switch
+        {
+            0 => _instance.State.IsBusy,
+            1 => !Client.Friends.FriendList.ContainsKey(fromId),
+            2 => true,
+            _ => false,
+        };
+        if (!autoRespond) return;
+
+        var textSetting = _instance.GlobalSettings["auto_response_text"];
+        string text = textSetting.Type != OSDType.Unknown ? textSetting.AsString()
+            : "The Resident you messaged is in 'busy mode' which means they have requested not to be disturbed.  Your message will still be shown in their IM panel for later viewing.";
+        if (string.IsNullOrEmpty(text)) return;
+
+        _autoRespondedTo.Add(fromId);
+        NetCom.SendInstantMessage(text, fromId, session.SessionId);
+    }
+
+    // Legacy IMTextManager.cs:167-170: ding on every incoming IM when im_ding_all.
+    private void DingIfEnabled()
+    {
+        if (_dingOnAllIncoming)
+            PlayUISound(UISounds.IM);
+    }
+
+    private bool GroupImSoundEnabled()
+    {
+        var setting = _instance.GlobalSettings["group_im_sound"];
+        return setting.Type != OSDType.Unknown ? setting.AsBoolean() : true;
     }
 
     // The other end has you set to busy/do-not-disturb; SL silently adds their automated
@@ -518,6 +612,7 @@ public partial class IMViewModel : TabViewModelBase, IChatContext
     {
         var fromName = _instance.Names.Get(e.IM.FromAgentID, e.IM.FromAgentName);
         var session = GetOrCreateSession(Client.Self.AgentID ^ e.IM.FromAgentID, fromName, IMSessionType.Personal, e.IM.FromAgentID);
+        DingIfEnabled();
         AddMessage(session, new ChatLine(DateTime.Now, fromName, e.IM.Message, ChatLineType.Normal, e.IM.FromAgentID));
         MarkUnreadIfNotSelected(session);
         if (!IsActive)
@@ -537,6 +632,7 @@ public partial class IMViewModel : TabViewModelBase, IChatContext
         var session = GetOrCreateSession(e.IM.IMSessionID, groupName, IMSessionType.Group, e.IM.IMSessionID);
         var fromName = _instance.Names.Get(e.IM.FromAgentID, e.IM.FromAgentName);
         var (grpText, grpType) = ParseMessagePose(e.IM.Message, selfEmote: e.IM.FromAgentID == Client.Self.AgentID);
+        DingIfEnabled();
         AddMessage(session, new ChatLine(DateTime.Now, fromName, grpText, grpType, e.IM.FromAgentID));
         MarkUnreadIfNotSelected(session);
         if (!IsActive)
@@ -565,6 +661,7 @@ public partial class IMViewModel : TabViewModelBase, IChatContext
         var session = GetOrCreateSession(e.IM.IMSessionID, label, IMSessionType.Conference, e.IM.IMSessionID);
         var fromName = _instance.Names.Get(e.IM.FromAgentID, e.IM.FromAgentName);
         var (confText, confType) = ParseMessagePose(e.IM.Message, selfEmote: e.IM.FromAgentID == Client.Self.AgentID);
+        DingIfEnabled();
         AddMessage(session, new ChatLine(DateTime.Now, fromName, confText, confType, e.IM.FromAgentID));
         MarkUnreadIfNotSelected(session);
     }
