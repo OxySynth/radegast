@@ -18,6 +18,8 @@
  */
 
 using Avalonia.Controls;
+using Avalonia.Interactivity;
+using Avalonia.Platform.Storage;
 
 namespace Radegast.Veles.Plugins;
 
@@ -31,5 +33,28 @@ public partial class PluginManagerWindow : Window
     public PluginManagerWindow(PluginManagerViewModel viewModel) : this()
     {
         DataContext = viewModel;
+    }
+
+    private async void OnLoadPluginClick(object? sender, RoutedEventArgs e)
+    {
+        var files = await GetTopLevel(this)!.StorageProvider.OpenFilePickerAsync(
+            new FilePickerOpenOptions
+            {
+                Title = "Select plugin assembly to load",
+                AllowMultiple = false,
+                FileTypeFilter =
+                [
+                    new FilePickerFileType("Plugin assemblies")
+                    {
+                        Patterns = ["*.dll"]
+                    },
+                    new FilePickerFileType("All files") { Patterns = ["*.*"] }
+                ]
+            });
+
+        if (files is [var file] && DataContext is PluginManagerViewModel vm)
+        {
+            vm.LoadPlugin(file.Path.LocalPath);
+        }
     }
 }

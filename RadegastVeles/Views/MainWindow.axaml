@@ -126,6 +126,18 @@
                 <MenuItem Header="Teleport _Home" AutomationProperties.Name="Teleport home"
                           InputGesture="Ctrl+Shift+H"
                           Click="OnTeleportHomeClick" />
+                <MenuItem Header="Set Home To Here" AutomationProperties.Name="Set home to here"
+                          Click="OnSetHomeClick" />
+                <MenuItem Header="Stop All _Animations" AutomationProperties.Name="Stop all animations"
+                          Click="OnStopAllAnimationsClick" />
+                <MenuItem Header="Set Access Level" AutomationProperties.Name="Set access level">
+                    <MenuItem x:Name="AccessLevelPgItem" Header="_PG" AutomationProperties.Name="Set access level PG"
+                              Click="OnAccessLevelPgClick" />
+                    <MenuItem x:Name="AccessLevelMatureItem" Header="_Mature" AutomationProperties.Name="Set access level Mature"
+                              Click="OnAccessLevelMatureClick" />
+                    <MenuItem x:Name="AccessLevelAdultItem" Header="_Adult" AutomationProperties.Name="Set access level Adult"
+                              Click="OnAccessLevelAdultClick" />
+                </MenuItem>
                 <Separator />
                 <MenuItem Header="_Land Info..." AutomationProperties.Name="Show land info"
                           Click="OnShowLandInfoClick" />
@@ -155,6 +167,10 @@
                 <MenuItem Header="New _Landmark..." AutomationProperties.Name="Create landmark at current position"
                           Click="OnCreateLandmarkClick" />
             </MenuItem>
+            <MenuItem Header="_Tools" AutomationProperties.Name="Tools menu">
+                <MenuItem Header="_Media..." AutomationProperties.Name="Open media panel"
+                          Click="OnShowMediaClick" />
+            </MenuItem>
             <MenuItem Header="_Plugins" AutomationProperties.Name="Plugins menu"
                       x:Name="PluginsMenu">
                 <MenuItem Header="Plugin _Manager..." AutomationProperties.Name="Open plugin manager"
@@ -169,9 +185,13 @@
                           Click="OnWebsiteClick" />
                 <MenuItem Header="_Issue Tracker" AutomationProperties.Name="Open issue tracker"
                           Click="OnIssueTrackerClick" />
+                <MenuItem Header="_Accessibility Guide..." AutomationProperties.Name="Open accessibility guide"
+                          Click="OnAccessibilityGuideClick" />
                 <Separator />
                 <MenuItem Header="_Keyboard Shortcuts..." AutomationProperties.Name="Keyboard shortcuts"
                           Click="OnKeyboardShortcutsClick" />
+                <MenuItem Header="Check for _Updates..." AutomationProperties.Name="Check for updates"
+                          Click="OnCheckForUpdatesClick" />
                 <Separator />
                 <MenuItem Header="_About Radegast Veles..." AutomationProperties.Name="About Radegast Veles"
                           Click="OnAboutClick" />

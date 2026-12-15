@@ -21,6 +21,7 @@ using System;
 using Avalonia.Media;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using LibreMetaverse;
 using Radegast.Veles.Core;
 
@@ -35,7 +36,9 @@ public partial class RegionViewModel : ClientAwareViewModelBase
     private DispatcherTimer? _timer;
 
     // Region identity
-    [ObservableProperty] private string _regionName = string.Empty;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RestartConfirmText))]
+    private string _regionName = string.Empty;
     [ObservableProperty] private string _regionType = string.Empty;
     [ObservableProperty] private string _simVersion = string.Empty;
     [ObservableProperty] private string _dataCenter = string.Empty;
@@ -86,6 +89,27 @@ public partial class RegionViewModel : ClientAwareViewModelBase
     public ISolidColorBrush DilationBrush   => Dilation  >= 0.8f ? BrushGood : Dilation  >= 0.6f ? BrushWarn : BrushBad;
     public ISolidColorBrush PhysicsFpsBrush => PhysicsFps >= 40f ? BrushGood : PhysicsFps >= 25f  ? BrushWarn : BrushBad;
     public ISolidColorBrush SpareTimeBrush  => SpareTime  >= 5f  ? BrushGood : SpareTime  >= 2f   ? BrushWarn : BrushBad;
+
+    // Restart Region (legacy RegionInfo.btnRestart): an inline two-step confirm in
+    // place of the legacy modal Yes/No dialog, since this ViewModel has no owner window
+    // to show one from. Legacy did not gate the button on estate ownership (the server
+    // rejects the message for non-owners), so neither does this.
+    [ObservableProperty] private bool _isConfirmingRestart;
+
+    public string RestartConfirmText => $"Do you want to restart region {RegionName}?";
+
+    [RelayCommand]
+    private void BeginRestartRegion() => IsConfirmingRestart = true;
+
+    [RelayCommand]
+    private void ConfirmRestartRegion()
+    {
+        IsConfirmingRestart = false;
+        Client.Estate.RestartRegion();
+    }
+
+    [RelayCommand]
+    private void CancelRestartRegion() => IsConfirmingRestart = false;
 
     public RegionViewModel(RadegastInstanceAvalonia instance) : base(instance)
     {

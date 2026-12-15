@@ -22,6 +22,7 @@ using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Linq;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -61,6 +62,7 @@ public partial class MainWindow : Window
     private Window? _marketplaceWindow;
     private ReconnectWindow? _reconnectWindow;
     private PluginManagerWindow? _pluginManagerWindow;
+    private PanelHostWindow? _mediaWindow;
 
     public event EventHandler? LogoutRequested;
 
@@ -89,6 +91,8 @@ public partial class MainWindow : Window
         _session.Instance.PluginManager.MenuItems.CollectionChanged       += OnPluginMenuItemsChanged;
         _session.Instance.PluginManager.PreferenceTabs.CollectionChanged   += OnPluginMenuItemsChanged;
         RebuildPluginMenuItems();
+
+        UpdateAccessLevelChecks();
 
         KeyDownEvent.AddClassHandler<TopLevel>(OnGlobalKeyDown, handledEventsToo: false);
         KeyUpEvent.AddClassHandler<TopLevel>(OnGlobalKeyUp, handledEventsToo: false);
@@ -134,6 +138,9 @@ public partial class MainWindow : Window
 
         _pluginManagerWindow?.Close();
         _pluginManagerWindow = null;
+
+        _mediaWindow?.Close();
+        _mediaWindow = null;
 
         // A disconnect earlier in this session may have left a reconnect countdown running
         // independently of this window. Logging out (or any other force-close) must stop it -
@@ -418,6 +425,30 @@ public partial class MainWindow : Window
             return;
         }
 
+        // Ctrl+Shift+1 — Land Profile (#136), same action as World ▸ Land Info below.
+        if (key == Key.D1 && mod == (KeyModifiers.Control | KeyModifiers.Shift))
+        {
+            _session.Instance.ShowLandProfile();
+            e.Handled = true;
+            return;
+        }
+
+        // Ctrl+Alt+S — Toggle AutoSit. Instance.State.AutoSit?.ToggleEnabled() (added in
+        // Radegast.Core/Automation/AutoSit.cs) flips the persisted Enabled preference and
+        // returns the new state; AutoSit is null! while disconnected (StateManager clears
+        // it on disconnect), hence the null check.
+        if (key == Key.S && mod == (KeyModifiers.Control | KeyModifiers.Alt))
+        {
+            var autoSit = _session.Instance.State.AutoSit;
+            if (autoSit != null)
+            {
+                bool enabled = autoSit.ToggleEnabled();
+                _session.Instance.ShowNotificationInChat(enabled ? "AutoSit enabled" : "AutoSit disabled");
+            }
+            e.Handled = true;
+            return;
+        }
+
         // Ctrl+Alt+D — Debug / Log Viewer
         if (key == Key.D && mod == (KeyModifiers.Control | KeyModifiers.Alt))
         {
@@ -426,8 +457,9 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Alt+1-7 — Legacy's tab-switch shortcuts (#234). Legacy's Alt+8/Alt+9 (Media/Voice)
-        // have no equivalent tab in Veles and are intentionally left unbound.
+        // Alt+1-7 — Legacy's tab-switch shortcuts (#234); Alt+8 opens the Media window
+        // (Tools ▸ Media, see OnShowMediaClick). Legacy's Alt+9 (Voice) has no equivalent
+        // tab/window shortcut in Veles and is intentionally left unbound.
         if (mod == KeyModifiers.Alt)
         {
             switch (key)
@@ -439,6 +471,7 @@ public partial class MainWindow : Window
                 case Key.D5: _session.Instance?.ShowDirectorySearch(); e.Handled = true; return; // Search
                 case Key.D6: _vm.ShowTab(2); e.Handled = true; return; // World Map
                 case Key.D7: _vm.ShowTab(3); e.Handled = true; return; // Objects
+                case Key.D8: OnShowMediaClick(this, e); e.Handled = true; return; // Media (#234)
             }
         }
     }
@@ -547,6 +580,73 @@ public partial class MainWindow : Window
         _session.Instance.Client.Self.RequestTeleport(LibreMetaverse.UUID.Zero);
     }
 
+    private void OnSetHomeClick(object? sender, RoutedEventArgs e)
+        => _session.Instance.Client.Self.SetHome();
+
+    private void OnStopAllAnimationsClick(object? sender, RoutedEventArgs e)
+        => _session.Instance.State.StopAllAnimations();
+
+    private void OnAccessLevelPgClick(object? sender, RoutedEventArgs e)
+        => _ = SetAccessLevelAsync("PG");
+
+    private void OnAccessLevelMatureClick(object? sender, RoutedEventArgs e)
+        => _ = SetAccessLevelAsync("M");
+
+    private void OnAccessLevelAdultClick(object? sender, RoutedEventArgs e)
+        => _ = SetAccessLevelAsync("A");
+
+    // Mirrors legacy MainForm.setMaturityLevel: LibreMetaverse's
+    // AgentManager.SetAgentAccessAsync("PG"/"M"/"A") reports Success/NewLevel.
+    private async Task SetAccessLevelAsync(string level)
+    {
+        // #118: the caps call could fail silently (caps not ready yet, transient
+        // error) leaving the level at PG, and a "success" response whose
+        // NewLevel differs from what was requested means the server clamped
+        // it (e.g. adult access requires payment info on file). Verify the
+        // result against the request instead of trusting Success alone, and
+        // never let a throw escape as an unobserved task fault.
+        try
+        {
+            var res = await _session.Instance.Client.Self.SetAgentAccessAsync(level);
+            if (res.Success && string.Equals(res.NewLevel, level, StringComparison.OrdinalIgnoreCase))
+            {
+                _session.Instance.ShowNotificationInChat(
+                    $"Successfully changed maturity access level to {res.NewLevel}");
+            }
+            else if (res.Success)
+            {
+                _session.Instance.ShowNotificationInChat(
+                    $"Server set maturity access level to {res.NewLevel} instead of {level} — " +
+                    "the requested level did not stick (adult access may require payment information on file).",
+                    ChatBufferTextStyle.Error);
+            }
+            else
+            {
+                _session.Instance.ShowNotificationInChat(
+                    "Failed to change maturity access level.", ChatBufferTextStyle.Error);
+            }
+            UpdateAccessLevelChecks();
+        }
+        catch (Exception ex)
+        {
+            _session.Instance.ShowNotificationInChat(
+                $"Failed to change maturity access level: {ex.Message}", ChatBufferTextStyle.Error);
+        }
+    }
+
+    // AgentManager.AgentAccess is the current level as "PG"/"M"/"A" (may be empty
+    // until the login reply populates it, in which case nothing is checked).
+    private void UpdateAccessLevelChecks()
+    {
+        var current = _session.Instance.Client.Self.AgentAccess;
+        if (this.FindControl<MenuItem>("AccessLevelPgItem") is { } pg)
+            pg.IsChecked = string.Equals(current, "PG", StringComparison.OrdinalIgnoreCase);
+        if (this.FindControl<MenuItem>("AccessLevelMatureItem") is { } mature)
+            mature.IsChecked = string.Equals(current, "M", StringComparison.OrdinalIgnoreCase);
+        if (this.FindControl<MenuItem>("AccessLevelAdultItem") is { } adult)
+            adult.IsChecked = string.Equals(current, "A", StringComparison.OrdinalIgnoreCase);
+    }
+
     private void OnAboutClick(object? sender, RoutedEventArgs e)
     {
         new AboutWindow().ShowDialog(this);
@@ -558,6 +658,12 @@ public partial class MainWindow : Window
     private void OnIssueTrackerClick(object? sender, RoutedEventArgs e) =>
         AboutWindow.OpenUrl("https://github.com/cinderblocks/radegast/issues");
 
+    private void OnAccessibilityGuideClick(object? sender, RoutedEventArgs e) =>
+        AboutWindow.OpenUrl("https://radegast.life/documentation/help/");
+
+    private void OnCheckForUpdatesClick(object? sender, RoutedEventArgs e) =>
+        VelesUpdateManager.CheckForUpdatesAtUserRequest();
+
     #region Panel Docking / Undocking
 
     private void OnUndockChatClick(object? sender, RoutedEventArgs e) => UndockPanel(0);
@@ -567,6 +673,45 @@ public partial class MainWindow : Window
     private void OnUndockInventoryClick(object? sender, RoutedEventArgs e) => UndockPanel(4);
     private void OnUndockFriendsClick(object? sender, RoutedEventArgs e) => UndockPanel(5);
     private void OnUndockGroupsClick(object? sender, RoutedEventArgs e) => UndockPanel(6);
+
+    // Media has no tab to dock back into (legacy showed it as a tab; Veles's tabs are
+    // fixed in MainViewModel, which this window cannot extend), so it opens as a fresh
+    // MediaPanel over the session's singleton MediaViewModel in a PanelHostWindow —
+    // the same hosting the floating Scene Viewer uses below. Closing it (native close
+    // or the host's Dock button) just dismisses it; the ViewModel is session-owned and
+    // is never disposed here.
+    private void OnShowMediaClick(object? sender, RoutedEventArgs e)
+    {
+        if (_mediaWindow is { IsVisible: true })
+        {
+            _mediaWindow.Activate();
+            return;
+        }
+
+        var panel = new MediaPanel { DataContext = _vm.Media };
+
+        _mediaWindow = new PanelHostWindow
+        {
+            Title = $"Radegast Veles - Media - {_session.AgentName}"
+        };
+        _mediaWindow.DockRequested += OnMediaHostDockRequested;
+        _mediaWindow.Closed += (_, _) =>
+        {
+            if (_mediaWindow != null)
+                _mediaWindow.DockRequested -= OnMediaHostDockRequested;
+            _mediaWindow = null;
+        };
+
+        _mediaWindow.Show(this);
+        _mediaWindow.SetPanel(panel);
+    }
+
+    private void OnMediaHostDockRequested(object? sender, EventArgs e)
+    {
+        if (sender is PanelHostWindow hostWindow)
+            hostWindow.DockRequested -= OnMediaHostDockRequested;
+        _mediaWindow = null;
+    }
 
     // Scene Viewer does NOT use the generic UndockPanel/DockPanel mechanism below. That
     // mechanism moves the tab's already-live Control into PanelHostWindow, which works fine

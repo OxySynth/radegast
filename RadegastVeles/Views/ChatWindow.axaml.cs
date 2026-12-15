@@ -98,6 +98,10 @@ public partial class ChatWindow : Window
                 _vm.SendChatCommand.Execute(null);
                 e.Handled = true;
                 break;
+            case Key.Enter when e.KeyModifiers == KeyModifiers.Shift:
+                _vm.SendWhisperCommand.Execute(null);
+                e.Handled = true;
+                break;
             case Key.Enter when e.KeyModifiers == KeyModifiers.Control:
                 _vm.SendShoutCommand.Execute(null);
                 e.Handled = true;

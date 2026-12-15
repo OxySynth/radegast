@@ -41,19 +41,22 @@
                 <TextBlock Text="{Binding StatusText}" AutomationProperties.Name="Object status" VerticalAlignment="Center" />
             </DockPanel>
 
-            <!-- Object list -->
+            <!-- Object list. IsTextSearchEnabled is off: first-letter navigation is
+                 hand-rolled in ObjectsList_KeyDown (ObjectsPanel.axaml.cs) so a
+                 repeated letter cycles instead of searching for a prefix (#235). -->
             <ListBox x:Name="ObjectsList"
                      ItemsSource="{Binding Objects}" SelectedItem="{Binding SelectedObject}"
                      AutomationProperties.Name="Nearby objects list" Margin="{DynamicResource SideInset4}"
                      PointerPressed="ObjectsList_PointerPressed"
-                     IsTextSearchEnabled="True"
-                     TextSearch.TextBinding="{Binding DisplayText, x:CompileBindings=False}">
+                     IsTextSearchEnabled="False">
                 <ListBox.ContextMenu>
                     <ContextMenu x:DataType="vm:ObjectsViewModel">
                         <MenuItem Header="Touch"    Command="{Binding TouchObjectCommand}" />
                         <MenuItem Header="{Binding SitButtonText}" Command="{Binding SitOnCommand}" />
                         <Separator />
                         <MenuItem Header="Walk To"  Command="{Binding WalkToCommand}"
+                                  IsVisible="{Binding IsRezzedObject}" />
+                        <MenuItem Header="Teleport To" Command="{Binding TeleportToCommand}"
                                   IsVisible="{Binding IsRezzedObject}" />
                         <MenuItem Header="Turn To"  Command="{Binding TurnToCommand}" />
                         <MenuItem Header="{Binding PointButtonText}" Command="{Binding PointAtCommand}"
@@ -114,6 +117,7 @@
                         <Button Content="Touch"    Command="{Binding TouchObjectCommand}"   Margin="{DynamicResource GutterRightBottom4}" MinWidth="68" AutomationProperties.Name="Touch object" />
                         <Button Content="{Binding SitButtonText}" Command="{Binding SitOnCommand}" Margin="{DynamicResource GutterRightBottom4}" MinWidth="68" AutomationProperties.Name="Sit on or stand up from object" />
                         <Button Content="Walk To"  Command="{Binding WalkToCommand}"        Margin="{DynamicResource GutterRightBottom4}" MinWidth="68" AutomationProperties.Name="Walk to object" />
+                        <Button Content="Teleport To" Command="{Binding TeleportToCommand}" Margin="{DynamicResource GutterRightBottom4}" MinWidth="68" AutomationProperties.Name="Teleport to object" />
                         <Button Content="Turn To"  Command="{Binding TurnToCommand}"        Margin="{DynamicResource GutterRightBottom4}" MinWidth="68" AutomationProperties.Name="Turn toward object" />
                         <Button Content="{Binding PointButtonText}" Command="{Binding PointAtCommand}" Margin="{DynamicResource GutterRightBottom4}" MinWidth="68" AutomationProperties.Name="Point at object" />
                         <Button Content="Contents" Command="{Binding ViewContentsCommand}" Margin="{DynamicResource GutterRightBottom4}" MinWidth="68" AutomationProperties.Name="View object contents" />
