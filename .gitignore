@@ -19,3 +19,7 @@ ProductInstallFiles.wxs
 Install/VelesBundle/dotnet-runtime-*.exe
 .moltenvk/
 ui-preview-output/
+# Local login credentials — never commit (used by local test harnesses)
+pass
+*_pass
+opensim_pass

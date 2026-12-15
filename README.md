@@ -52,6 +52,14 @@ with command-line `tar` rather than by double-clicking. See the
 See [docs/](docs/README.md) for the Veles user guide, plugin catalog, and
 plugin developer guide.
 
+### Changes in this fork
+
+This fork (`OxySynth/radegast`, branch `local/firestorm-chatlog`) carries
+local maintenance commits on top of the `Veles/3.0.0-beta.8` tag:
+Legacy-parity fixes, GitHub-issue fixes, a Firestorm chat-log plugin, and
+Linux rendering fallbacks. See [CHANGELOG.md](CHANGELOG.md) for the full
+list of changes in this fork.
+
 ### Contributing
 
 Pull requests are nice. Try not to be a dick, and we will all get along just fine.
