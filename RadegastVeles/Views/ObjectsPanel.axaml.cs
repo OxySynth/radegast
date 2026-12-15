@@ -28,6 +28,7 @@ namespace Radegast.Veles.Views;
 public partial class ObjectsPanel : UserControl
 {
     private ObjectsViewModel? _vm;
+    private readonly ListTypeAheadNavigator _listTypeAhead = new();
 
     public ObjectsPanel()
     {
@@ -73,6 +74,29 @@ public partial class ObjectsPanel : UserControl
         {
             searchBox.KeyDown += SearchBox_KeyDown;
         }
+
+        // First-letter navigation (#235): hand-rolled via the shared
+        // ListTypeAheadNavigator (see InventoryPanel.axaml.cs) because
+        // Avalonia's built-in TextSearch does not cycle on a repeated letter.
+        // ObjectsPanel.axaml therefore sets IsTextSearchEnabled="False".
+        var objectsList = this.FindControl<ListBox>("ObjectsList");
+        if (objectsList != null)
+        {
+            // -= first: this panel has no OnUnloaded to balance the += (unlike
+            // InventoryPanel), and OnLoaded can fire again when the panel is
+            // re-attached on a tab switch — a duplicate subscription would
+            // advance the type-ahead buffer twice per keystroke.
+            objectsList.KeyDown -= ObjectsList_KeyDown;
+            objectsList.KeyDown += ObjectsList_KeyDown;
+        }
+    }
+
+    private void ObjectsList_KeyDown(object? sender, KeyEventArgs e)
+    {
+        if (_vm == null || sender is not ListBox lb) return;
+        if (_listTypeAhead.TryHandle(lb, e, _vm.Objects,
+                static item => (item as ObjectEntry)?.DisplayText))
+            e.Handled = true;
     }
 
     private void SearchBox_KeyDown(object? sender, KeyEventArgs e)
