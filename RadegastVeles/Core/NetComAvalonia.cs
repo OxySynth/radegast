@@ -20,8 +20,11 @@
 using System;
 using System.Collections.Concurrent;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Avalonia.Threading;
 using LibreMetaverse;
+using LibreMetaverse.Packets;
 
 namespace Radegast.Veles.Core;
 
@@ -45,6 +48,24 @@ public sealed class NetComAvalonia : INetCom
     private readonly ConcurrentDictionary<string, DateTime> _recentIMHashes = new();
     private readonly TimeSpan _duplicateWindow = TimeSpan.FromSeconds(2);
 
+    // Simulator-silence watchdog (#192a): LibreMetaverse 3.5.1 exposes no
+    // last-packet timestamp on Simulator/NetworkManager (only Transfer's
+    // asset-specific TimeSinceLastPacket), but periodic sim-sent packets can be
+    // observed via Network.RegisterCallback. SimStats (enabled in
+    // InitializeClient) and StartPingCheck are sent by the sim regardless of
+    // avatar activity. The watchdog only arms after such a packet has actually
+    // been observed in the current session; if a grid never sends them it never
+    // fires. When it does fire (3 min of silence while LM still reports
+    // Connected+logged-in, i.e. LM's own timeout path stalled before raising
+    // Disconnected), it forces the LM timeout teardown with a NetworkTimeout
+    // reason so ClientDisconnected fires and the reconnect flow starts. A plain
+    // Logout() would raise ClientInitiated, which the reconnect consumers
+    // deliberately ignore.
+    private long _lastSimPacketTicks;
+    private int _simWatchdogFired;
+    private DispatcherTimer? _simWatchdogTimer;
+    private const long SimSilenceTimeoutMs = 180_000;
+
     #region Events
 
     public event EventHandler<EventArgs>? ClientConnected;
@@ -67,10 +88,17 @@ public sealed class NetComAvalonia : INetCom
     {
         Client = client;
         RegisterClientEvents(Client);
+        PostToUI(() =>
+        {
+            _simWatchdogTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
+            _simWatchdogTimer.Tick += SimWatchdog_Tick;
+            _simWatchdogTimer.Start();
+        });
     }
 
     public void Dispose()
     {
+        _simWatchdogTimer?.Stop();
         UnregisterClientEvents(Client);
     }
 
@@ -85,6 +113,10 @@ public sealed class NetComAvalonia : INetCom
         client.Network.LoginProgress += Network_LoginProgress;
         client.Network.LoggedOut += Network_LoggedOut;
         client.Network.RegisterLoginResponseCallback(Network_LoginResponseCallback);
+        client.Network.RegisterCallback(PacketType.SimStats, Network_SimPacket);
+        client.Network.RegisterCallback(PacketType.StartPingCheck, Network_SimPacket);
+        Interlocked.Exchange(ref _lastSimPacketTicks, 0);
+        Interlocked.Exchange(ref _simWatchdogFired, 0);
     }
 
     private void UnregisterClientEvents(GridClient client)
@@ -98,6 +130,8 @@ public sealed class NetComAvalonia : INetCom
         client.Network.LoginProgress -= Network_LoginProgress;
         client.Network.LoggedOut -= Network_LoggedOut;
         client.Network.UnregisterLoginResponseCallback(Network_LoginResponseCallback);
+        client.Network.UnregisterCallback(PacketType.SimStats, Network_SimPacket);
+        client.Network.UnregisterCallback(PacketType.StartPingCheck, Network_SimPacket);
     }
 
     public void Instance_ClientChanged(object? sender, ClientChangedEventArgs e)
@@ -367,6 +401,11 @@ public sealed class NetComAvalonia : INetCom
         if (e.Status == LoginStatus.Success)
         {
             IsLoggedIn = true;
+            // Re-arm the silence watchdog for this session: it must only fire
+            // after periodic sim traffic has been observed again, not based on
+            // a stale stamp from a previous session on the same client.
+            Interlocked.Exchange(ref _lastSimPacketTicks, 0);
+            Interlocked.Exchange(ref _simWatchdogFired, 0);
             Client.Self.RequestBalance();
             PostToUI(() => ClientConnected?.Invoke(this, EventArgs.Empty));
         }
@@ -392,5 +431,39 @@ public sealed class NetComAvalonia : INetCom
         IsLoggedIn = false;
         IsLoggingIn = false;
         PostToUI(() => ClientDisconnected?.Invoke(this, e));
+    }
+
+    private void Network_SimPacket(object? sender, PacketReceivedEventArgs e)
+    {
+        Interlocked.Exchange(ref _lastSimPacketTicks, Environment.TickCount64);
+        Interlocked.Exchange(ref _simWatchdogFired, 0);
+    }
+
+    private void SimWatchdog_Tick(object? sender, EventArgs e)
+    {
+        if (!IsLoggedIn) return;
+
+        long last = Interlocked.Read(ref _lastSimPacketTicks);
+        if (last == 0) return;
+        if (Environment.TickCount64 - last < SimSilenceTimeoutMs) return;
+        if (!Client.Network.Connected) return;
+
+        // One shot per silence episode; a received packet re-arms it.
+        if (Interlocked.CompareExchange(ref _simWatchdogFired, 1, 0) != 0) return;
+
+        Logger.Warn("NetComAvalonia: no simulator packets for 3 minutes while still connected; forcing network-timeout shutdown.");
+        try
+        {
+            Client.Network.ShutdownAsync(
+                    NetworkManager.DisconnectType.NetworkTimeout,
+                    "Simulator packet watchdog: no packets received for 3 minutes.")
+                .ContinueWith(
+                    t => Logger.Warn("NetComAvalonia: simulator watchdog shutdown faulted.", t.Exception),
+                    TaskContinuationOptions.OnlyOnFaulted);
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn("NetComAvalonia: simulator watchdog shutdown failed to start.", ex);
+        }
     }
 }
