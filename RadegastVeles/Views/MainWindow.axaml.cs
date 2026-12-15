@@ -425,6 +425,30 @@ public partial class MainWindow : Window
             return;
         }
 
+        // Ctrl+Shift+1 — Land Profile (#136), same action as World ▸ Land Info below.
+        if (key == Key.D1 && mod == (KeyModifiers.Control | KeyModifiers.Shift))
+        {
+            _session.Instance.ShowLandProfile();
+            e.Handled = true;
+            return;
+        }
+
+        // Ctrl+Alt+S — Toggle AutoSit. Instance.State.AutoSit?.ToggleEnabled() (added in
+        // Radegast.Core/Automation/AutoSit.cs) flips the persisted Enabled preference and
+        // returns the new state; AutoSit is null! while disconnected (StateManager clears
+        // it on disconnect), hence the null check.
+        if (key == Key.S && mod == (KeyModifiers.Control | KeyModifiers.Alt))
+        {
+            var autoSit = _session.Instance.State.AutoSit;
+            if (autoSit != null)
+            {
+                bool enabled = autoSit.ToggleEnabled();
+                _session.Instance.ShowNotificationInChat(enabled ? "AutoSit enabled" : "AutoSit disabled");
+            }
+            e.Handled = true;
+            return;
+        }
+
         // Ctrl+Alt+D — Debug / Log Viewer
         if (key == Key.D && mod == (KeyModifiers.Control | KeyModifiers.Alt))
         {
@@ -433,8 +457,9 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Alt+1-7 — Legacy's tab-switch shortcuts (#234). Legacy's Alt+8/Alt+9 (Media/Voice)
-        // have no equivalent tab in Veles and are intentionally left unbound.
+        // Alt+1-7 — Legacy's tab-switch shortcuts (#234); Alt+8 opens the Media window
+        // (Tools ▸ Media, see OnShowMediaClick). Legacy's Alt+9 (Voice) has no equivalent
+        // tab/window shortcut in Veles and is intentionally left unbound.
         if (mod == KeyModifiers.Alt)
         {
             switch (key)
@@ -446,6 +471,7 @@ public partial class MainWindow : Window
                 case Key.D5: _session.Instance?.ShowDirectorySearch(); e.Handled = true; return; // Search
                 case Key.D6: _vm.ShowTab(2); e.Handled = true; return; // World Map
                 case Key.D7: _vm.ShowTab(3); e.Handled = true; return; // Objects
+                case Key.D8: OnShowMediaClick(this, e); e.Handled = true; return; // Media (#234)
             }
         }
     }
@@ -573,17 +599,38 @@ public partial class MainWindow : Window
     // AgentManager.SetAgentAccessAsync("PG"/"M"/"A") reports Success/NewLevel.
     private async Task SetAccessLevelAsync(string level)
     {
-        var res = await _session.Instance.Client.Self.SetAgentAccessAsync(level);
-        if (res.Success)
+        // #118: the caps call could fail silently (caps not ready yet, transient
+        // error) leaving the level at PG, and a "success" response whose
+        // NewLevel differs from what was requested means the server clamped
+        // it (e.g. adult access requires payment info on file). Verify the
+        // result against the request instead of trusting Success alone, and
+        // never let a throw escape as an unobserved task fault.
+        try
         {
-            _session.Instance.ShowNotificationInChat(
-                $"Successfully changed maturity access level to {res.NewLevel}");
+            var res = await _session.Instance.Client.Self.SetAgentAccessAsync(level);
+            if (res.Success && string.Equals(res.NewLevel, level, StringComparison.OrdinalIgnoreCase))
+            {
+                _session.Instance.ShowNotificationInChat(
+                    $"Successfully changed maturity access level to {res.NewLevel}");
+            }
+            else if (res.Success)
+            {
+                _session.Instance.ShowNotificationInChat(
+                    $"Server set maturity access level to {res.NewLevel} instead of {level} — " +
+                    "the requested level did not stick (adult access may require payment information on file).",
+                    ChatBufferTextStyle.Error);
+            }
+            else
+            {
+                _session.Instance.ShowNotificationInChat(
+                    "Failed to change maturity access level.", ChatBufferTextStyle.Error);
+            }
             UpdateAccessLevelChecks();
         }
-        else
+        catch (Exception ex)
         {
             _session.Instance.ShowNotificationInChat(
-                "Failed to change maturity access level.", ChatBufferTextStyle.Error);
+                $"Failed to change maturity access level: {ex.Message}", ChatBufferTextStyle.Error);
         }
     }
 

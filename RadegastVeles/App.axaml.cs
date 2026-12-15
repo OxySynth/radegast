@@ -24,7 +24,10 @@ using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Markup.Xaml;
+using Avalonia.VisualTree;
 using LibreMetaverse.StructuredData;
 using Radegast.Veles.Core;
 using Radegast.Veles.ViewModels;
@@ -70,6 +73,8 @@ public class App : Application
         ApplyPersistedTheme();
         ApplyPersistedDensity();
         ApplyPersistedFontFamily();
+
+        InstallCaretEchoHandler();
     }
 
     // Every account logs in with the same hardcoded app name (LoginViewModel.cs), so every
@@ -366,6 +371,93 @@ public class App : Application
         var exitItem = new NativeMenuItem("Exit");
         exitItem.Click += (_, _) => Exit();
         menu.Items.Add(exitItem);
+    }
+
+    // Issue #227 interim workaround: Avalonia 12.2's TextBoxAutomationPeer has no
+    // TextPattern/ITextProvider, so JAWS/NVDA cannot arrow through Veles text boxes
+    // letter-by-letter. Until the upstream fix (AvaloniaUI#22168) lands, Veles speaks
+    // caret movement itself through the owning session's ScreenReaderAnnouncer (which
+    // gates on accessibility_announce_to_screen_reader and dispatches Urgent, i.e.
+    // interrupting, so echoes replace rather than queue behind each other).
+    // Registered once here at startup, in the Tunnel phase so the handler snapshots the
+    // PRE-edit text/caret before the TextBox's own bubble-phase KeyDown handling moves
+    // the caret or applies the edit; CaretEcho then computes the utterance for the
+    // resulting caret position mathematically. The key is never marked handled.
+    private void InstallCaretEchoHandler()
+    {
+        InputElement.KeyDownEvent.AddClassHandler<TextBox>(OnTextBoxCaretKeyDown, RoutingStrategies.Tunnel);
+    }
+
+    private void OnTextBoxCaretKeyDown(TextBox box, KeyEventArgs e)
+    {
+        if (e.Handled) return;
+
+        var mods = e.KeyModifiers;
+        // Ignore Alt/Meta (Cmd) combos entirely; only plain, Shift, Ctrl or Ctrl+Shift qualify.
+        if ((mods & (KeyModifiers.Alt | KeyModifiers.Meta)) != KeyModifiers.None) return;
+        bool ctrl = (mods & KeyModifiers.Control) != KeyModifiers.None;
+
+        CaretKey? key = e.Key switch
+        {
+            Key.Left => ctrl ? CaretKey.CtrlLeft : CaretKey.Left,
+            Key.Right => ctrl ? CaretKey.CtrlRight : CaretKey.Right,
+            Key.Home when !ctrl => CaretKey.Home,
+            Key.End when !ctrl => CaretKey.End,
+            Key.Up when !ctrl && box.AcceptsReturn => CaretKey.Up,
+            Key.Down when !ctrl && box.AcceptsReturn => CaretKey.Down,
+            Key.Back when !ctrl => CaretKey.Backspace, // Avalonia names Backspace "Back"
+            Key.Delete when !ctrl => CaretKey.Delete,
+            _ => null,
+        };
+        if (key == null) return;
+
+        var announcer = ResolveCaretEchoAnnouncer(box);
+        if (announcer == null) return;
+
+        // Still in the tunnel phase: the TextBox has not processed this key yet, so
+        // Text/CaretIndex/Selection describe the pre-edit state CaretEcho expects.
+        string? utterance = CaretEcho.GetUtterance(
+            box.Text, box.CaretIndex, box.SelectionStart,
+            box.SelectionEnd - box.SelectionStart, key.Value, box.AcceptsReturn);
+        if (utterance != null) announcer.AnnounceCaretEcho(utterance);
+    }
+
+    /// <summary>The announcer for the session owning <paramref name="box"/>, or null when the
+    /// box belongs to no live session (e.g. LoginWindow before login). The announcer is
+    /// per-session (RadegastInstanceAvalonia.Announcer, created by InitPluginManager), so
+    /// resolve via the nearest ancestor carrying a session ViewModel (panels and dialogs
+    /// set one as their DataContext), falling back to the top-level window's session -
+    /// walking the Owner chain for owned dialogs.</summary>
+    private ScreenReaderAnnouncer? ResolveCaretEchoAnnouncer(TextBox box)
+    {
+        if (box.DataContext is InstanceViewModelBase selfVm && selfVm.Instance.Announcer is { } selfAnnouncer)
+            return selfAnnouncer;
+
+        foreach (var ancestor in box.GetVisualAncestors())
+        {
+            if (ancestor.DataContext is InstanceViewModelBase vm && vm.Instance.Announcer is { } announcer)
+                return announcer;
+        }
+
+        for (Window? window = TopLevel.GetTopLevel(box) as Window; window != null; window = window.Owner as Window)
+        {
+            foreach (var (sessionId, mainWindow) in _agentWindows)
+            {
+                if (ReferenceEquals(mainWindow, window))
+                    return _sessionManager.FindById(sessionId)?.Instance.Announcer;
+            }
+
+            if (window is MainWindow main)
+            {
+                foreach (var session in _sessionManager.Sessions)
+                {
+                    if (main.BelongsTo(session.Instance))
+                        return session.Instance.Announcer;
+                }
+            }
+        }
+
+        return null;
     }
 
     private void CloseEverything()

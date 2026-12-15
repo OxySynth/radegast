@@ -68,7 +68,8 @@
                 <StackPanel Spacing="{DynamicResource SpacingM}">
                     <TextBlock Text="This parcel is for sale" FontWeight="SemiBold" FontSize="13" />
                     <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingM}">
-                        <TextBlock Text="{Binding SalePriceDisplay}" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding SalePriceDisplay}" VerticalAlignment="Center"
+                                   AutomationProperties.Name="Sale price" />
                         <Button Content="Buy Land" Command="{Binding BuyLandCommand}"
                                 AutomationProperties.Name="Buy this land" />
                     </StackPanel>
@@ -387,7 +388,8 @@
                                 </StackPanel>
                                 <TextBlock Text="{Binding AuctionStatus}" Opacity="0.7" FontStyle="Italic"
                                            IsVisible="{Binding AuctionStatus,
-                                               Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                               Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                           AutomationProperties.Name="Auction status" />
                                 <Button Content="Start Auction" Command="{Binding StartAuctionCommand}"
                                         AutomationProperties.Name="Start land auction" />
                             </StackPanel>
@@ -430,23 +432,30 @@
                                 <Grid ColumnDefinitions="Auto,8,Auto" RowDefinitions="Auto,Auto,Auto,Auto">
                                     <TextBlock Grid.Row="0" Grid.Column="0" Text="Group Access:" FontWeight="SemiBold" />
                                     <TextBlock Grid.Row="0" Grid.Column="2" Text="&#x2713;" Foreground="LimeGreen"
-                                               IsVisible="{Binding RestrictToGroup}" />
+                                               IsVisible="{Binding RestrictToGroup}"
+                                               AutomationProperties.Name="Group access enabled" />
                                     <TextBlock Grid.Row="0" Grid.Column="2" Text="&#x2013;" Opacity="0.5"
-                                               IsVisible="{Binding !RestrictToGroup}" />
+                                               IsVisible="{Binding !RestrictToGroup}"
+                                               AutomationProperties.Name="Group access not enabled" />
                                     <TextBlock Grid.Row="1" Grid.Column="0" Text="Access List:" FontWeight="SemiBold" />
                                     <TextBlock Grid.Row="1" Grid.Column="2" Text="&#x2713;" Foreground="LimeGreen"
-                                               IsVisible="{Binding RestrictToList}" />
+                                               IsVisible="{Binding RestrictToList}"
+                                               AutomationProperties.Name="Access list enabled" />
                                     <TextBlock Grid.Row="1" Grid.Column="2" Text="&#x2013;" Opacity="0.5"
-                                               IsVisible="{Binding !RestrictToList}" />
+                                               IsVisible="{Binding !RestrictToList}"
+                                               AutomationProperties.Name="Access list not enabled" />
                                     <TextBlock Grid.Row="2" Grid.Column="0" Text="Ban List:" FontWeight="SemiBold" />
                                     <TextBlock Grid.Row="2" Grid.Column="2" Text="&#x2713;" Foreground="LimeGreen"
-                                               IsVisible="{Binding BanListEnabled}" />
+                                               IsVisible="{Binding BanListEnabled}"
+                                               AutomationProperties.Name="Ban list enabled" />
                                     <TextBlock Grid.Row="2" Grid.Column="2" Text="&#x2013;" Opacity="0.5"
-                                               IsVisible="{Binding !BanListEnabled}" />
+                                               IsVisible="{Binding !BanListEnabled}"
+                                               AutomationProperties.Name="Ban list not enabled" />
                                     <TextBlock Grid.Row="3" Grid.Column="0" Text="Pass Required:" FontWeight="SemiBold"
                                                IsVisible="{Binding PassEnabled}" />
                                     <TextBlock Grid.Row="3" Grid.Column="2" Text="{Binding PassDetails}"
-                                               IsVisible="{Binding PassEnabled}" />
+                                               IsVisible="{Binding PassEnabled}"
+                                               AutomationProperties.Name="Access pass details" />
                                 </Grid>
                             </StackPanel>
                         </Border>
@@ -509,6 +518,14 @@
                                          SelectedItem="{Binding SelectedWhiteListEntry}"
                                          MaxHeight="200"
                                          AutomationProperties.Name="Allowed residents list">
+                                    <!-- Container-level Name (#217/#236 pattern): UIA enumerates the
+                                         ListBoxItem, not the TextBlocks inside the template. -->
+                                    <ListBox.ItemContainerTheme>
+                                        <ControlTheme TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}"
+                                                      x:DataType="vm:AccessEntryViewModel">
+                                            <Setter Property="AutomationProperties.Name" Value="{Binding DisplayName}" />
+                                        </ControlTheme>
+                                    </ListBox.ItemContainerTheme>
                                     <ListBox.ItemTemplate>
                                         <DataTemplate x:DataType="vm:AccessEntryViewModel">
                                             <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingM}">
@@ -547,6 +564,13 @@
                                          SelectedItem="{Binding SelectedBanListEntry}"
                                          MaxHeight="200"
                                          AutomationProperties.Name="Banned residents list">
+                                    <!-- See Allowed residents list's ItemContainerTheme comment above. -->
+                                    <ListBox.ItemContainerTheme>
+                                        <ControlTheme TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}"
+                                                      x:DataType="vm:AccessEntryViewModel">
+                                            <Setter Property="AutomationProperties.Name" Value="{Binding DisplayName}" />
+                                        </ControlTheme>
+                                    </ListBox.ItemContainerTheme>
                                     <ListBox.ItemTemplate>
                                         <DataTemplate x:DataType="vm:AccessEntryViewModel">
                                             <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SpacingM}">
@@ -652,6 +676,12 @@
                                            IsVisible="{Binding !IsExperienceLoading}" />
                                 <ListBox ItemsSource="{Binding TrustedExperiences}" MaxHeight="160"
                                          AutomationProperties.Name="Trusted experiences">
+                                    <ListBox.ItemContainerTheme>
+                                        <ControlTheme TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}"
+                                                      x:DataType="vm:ExperienceEntryViewModel">
+                                            <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+                                        </ControlTheme>
+                                    </ListBox.ItemContainerTheme>
                                     <ListBox.ItemTemplate>
                                         <DataTemplate x:DataType="vm:ExperienceEntryViewModel">
                                             <TextBlock Text="{Binding Name}" TextWrapping="NoWrap"
@@ -670,6 +700,12 @@
                                            IsVisible="{Binding !IsExperienceLoading}" />
                                 <ListBox ItemsSource="{Binding BlockedExperiences}" MaxHeight="160"
                                          AutomationProperties.Name="Blocked experiences">
+                                    <ListBox.ItemContainerTheme>
+                                        <ControlTheme TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}"
+                                                      x:DataType="vm:ExperienceEntryViewModel">
+                                            <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+                                        </ControlTheme>
+                                    </ListBox.ItemContainerTheme>
                                     <ListBox.ItemTemplate>
                                         <DataTemplate x:DataType="vm:ExperienceEntryViewModel">
                                             <TextBlock Text="{Binding Name}" TextWrapping="NoWrap"
@@ -688,6 +724,12 @@
                                            IsVisible="{Binding !IsExperienceLoading}" />
                                 <ListBox ItemsSource="{Binding ContribExperiences}" MaxHeight="160"
                                          AutomationProperties.Name="Contributing experiences">
+                                    <ListBox.ItemContainerTheme>
+                                        <ControlTheme TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}"
+                                                      x:DataType="vm:ExperienceEntryViewModel">
+                                            <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+                                        </ControlTheme>
+                                    </ListBox.ItemContainerTheme>
                                     <ListBox.ItemTemplate>
                                         <DataTemplate x:DataType="vm:ExperienceEntryViewModel">
                                             <TextBlock Text="{Binding Name}" TextWrapping="NoWrap"
@@ -719,7 +761,8 @@
                                            IsVisible="{Binding !EnvIsCustom}"
                                            AutomationProperties.Name="Parcel uses region environment" />
                                 <StackPanel Spacing="{DynamicResource SpacingXS}" IsVisible="{Binding EnvIsCustom}">
-                                    <TextBlock Text="This parcel has a custom EEP environment." Opacity="0.8" />
+                                    <TextBlock Text="This parcel has a custom EEP environment." Opacity="0.8"
+                                               AutomationProperties.Name="Parcel uses custom environment" />
                                     <Grid ColumnDefinitions="Auto,8,*" RowDefinitions="Auto,Auto" Margin="{DynamicResource GutterTop4}">
                                         <TextBlock Grid.Row="0" Grid.Column="0" Text="Day Length:" FontWeight="SemiBold" />
                                         <TextBlock Grid.Row="0" Grid.Column="2" Text="{Binding EnvDayLength}"

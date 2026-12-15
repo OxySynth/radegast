@@ -41,19 +41,32 @@ public class AppearanceItem
     public string  Name        { get; init; } = string.Empty;
     public string  SlotLabel   { get; init; } = string.Empty;
     public bool    CanRemove   { get; init; }
+    public bool    IsAttachment { get; init; }
     public int     SortKey     { get; init; }
     public ICommand? RemoveCommand { get; init; }
 
     /// <summary>
-    /// One coherent string for the whole row's UIA Name, e.g. "Black Tank Top, Shirt" --
-    /// bound onto the ListBoxItem CONTAINER in AppearancePanel.axaml's ItemContainerTheme, not
-    /// onto any one TextBlock inside the row. Same fix shape as #217 (the inventory tree): a
-    /// Name set on content inside the item template names that content, not the container a
-    /// screen reader actually enumerates as "the list item" -- announced name was landing on
-    /// whichever single child text happened to resolve (the slot icon's label, "Attachment" /
-    /// "Worn"), never the item's own Name (#236).
+    /// One coherent string for the whole row's UIA Name, e.g. "Black Tank Top, worn, Shirt" or
+    /// "Hair, attached to Skull" -- bound onto the ListBoxItem CONTAINER in
+    /// AppearancePanel.axaml's ItemContainerTheme, not onto any one TextBlock inside the row.
+    /// Same fix shape as #217 (the inventory tree): a Name set on content inside the item
+    /// template names that content, not the container a screen reader actually enumerates as
+    /// "the list item" -- announced name was landing on whichever single child text happened
+    /// to resolve (the slot icon's label, "Attachment" / "Worn"), never the item's own
+    /// Name (#236). SlotLabel is the wearable type for worn items and the attach-point label
+    /// for attachments (see LoadAsync), so worn/attached state comes from IsAttachment.
     /// </summary>
-    public string AccessibleName => string.IsNullOrEmpty(SlotLabel) ? Name : $"{Name}, {SlotLabel}";
+    public string AccessibleName
+    {
+        get
+        {
+            if (string.IsNullOrEmpty(SlotLabel))
+                return IsAttachment ? $"{Name}, attached" : $"{Name}, worn";
+            return IsAttachment
+                ? $"{Name}, attached to {SlotLabel}"
+                : $"{Name}, worn, {SlotLabel}";
+        }
+    }
 }
 
 public partial class AppearanceViewModel : ObservableObject, IDisposable
@@ -236,6 +249,7 @@ public partial class AppearanceViewModel : ObservableObject, IDisposable
                     Icon      = IsHudPoint(point) ? MaterialIconKind.Monitor : MaterialIconKind.Package,
                     Name      = string.IsNullOrEmpty(invItem.Name) ? "Attachment" : invItem.Name,
                     SlotLabel = AttachPointLabel(point),
+                    IsAttachment = true,
                     CanRemove = true,
                     RemoveCommand = new AsyncRelayCommand(() => RemoveItemAsync(capturedId)),
                 });

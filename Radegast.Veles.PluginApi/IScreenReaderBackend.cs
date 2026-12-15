@@ -20,7 +20,7 @@
 namespace Radegast.Veles.PluginApi;
 
 /// <summary>What kind of event an announcement came from.</summary>
-public enum AnnouncementKind { Chat, PersonalIM, GroupIM, ConferenceIM, Notification }
+public enum AnnouncementKind { Chat, PersonalIM, GroupIM, ConferenceIM, Notification, CaretEcho }
 
 /// <summary>How urgently an announcement should be delivered.</summary>
 public enum AnnouncementPriority { Normal, Urgent }

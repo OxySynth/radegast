@@ -43,6 +43,7 @@ public partial class InventoryPanel : UserControl
     private readonly InventoryFilterViewModel _filterVm = new();
     private InventoryFilterWindow? _filterWindow;
     private Window? _outfitWindow;
+    private readonly ListTypeAheadNavigator _searchListTypeAhead = new();
 
     // Drag-source tracking
     private Point? _dragStartPos;
@@ -87,8 +88,14 @@ public partial class InventoryPanel : UserControl
         var searchList = this.FindControl<ListBox>("SearchResultsList");
         if (searchList != null)
         {
+            // First-letter navigation is hand-rolled (#235): Avalonia's built-in
+            // TextSearch (enabled in InventoryPanel.axaml) treats a repeated letter
+            // as a multi-letter prefix instead of cycling, and racing it from a
+            // KeyDown handler is order-dependent, so turn it off for this list.
+            searchList.IsTextSearchEnabled = false;
             searchList.DoubleTapped += SearchResultsList_DoubleTapped;
             searchList.ContextRequested += SearchResultsList_ContextRequested;
+            searchList.KeyDown += SearchResultsList_KeyDown;
             searchList.PointerPressed   += InvTree_PointerPressed;
             searchList.PointerMoved     += InvTree_PointerMoved;
             searchList.PointerReleased  += InvTree_PointerReleased;
@@ -160,6 +167,7 @@ public partial class InventoryPanel : UserControl
         {
             searchList.DoubleTapped -= SearchResultsList_DoubleTapped;
             searchList.ContextRequested -= SearchResultsList_ContextRequested;
+            searchList.KeyDown -= SearchResultsList_KeyDown;
             searchList.PointerPressed   -= InvTree_PointerPressed;
             searchList.PointerMoved     -= InvTree_PointerMoved;
             searchList.PointerReleased  -= InvTree_PointerReleased;
@@ -227,12 +235,16 @@ public partial class InventoryPanel : UserControl
 
     private string _typeAheadBuffer = string.Empty;
     private DateTime _typeAheadLastKeyUtc = DateTime.MinValue;
-    private static readonly TimeSpan TypeAheadTimeout = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan TypeAheadTimeout = TimeSpan.FromMilliseconds(800);
 
     private bool TryHandleTypeAhead(TreeView treeView, KeyEventArgs e)
     {
         if (_vm == null) return false;
         if (e.KeyModifiers != KeyModifiers.None && e.KeyModifiers != KeyModifiers.Shift) return false;
+        // Never steal keystrokes from a text editor inside the tree (inline rename
+        // editors, token editors); the rename dialog is modal so it never reaches
+        // here, but guard anyway since keys bubble up from the focused element.
+        if (ListTypeAheadNavigator.IsInTextInput(e.Source as Visual)) return false;
         char ch = KeyToChar(e.Key);
         if (ch == '\0') return false;
 
@@ -250,7 +262,12 @@ public partial class InventoryPanel : UserControl
         if (visible.Count == 0) return false;
 
         int currentIndex = _vm.SelectedNode != null ? visible.IndexOf(_vm.SelectedNode) : -1;
-        int startOffset = repeated ? currentIndex + 1 : 0;
+        // First letter of a fresh burst (or a repeated letter) goes to the NEXT
+        // match after the current item; continued typing narrows from the current
+        // item onward (wrap-around in the loop below covers earlier matches).
+        int startOffset = (_typeAheadBuffer.Length == 1 || repeated) && currentIndex >= 0
+            ? currentIndex + 1
+            : Math.Max(currentIndex, 0);
 
         for (int i = 0; i < visible.Count; i++)
         {
@@ -281,15 +298,18 @@ public partial class InventoryPanel : UserControl
     private void SelectTreeNode(TreeView treeView, InvTreeNode node)
     {
         _vm!.SelectedNode = node;
+        // Realize/scroll to the container first: a virtualized-offscreen node's
+        // container may not exist until it has been scrolled into view.
+        treeView.ScrollIntoView(node);
         var container = treeView.TreeContainerFromItem(node);
         if (container != null)
         {
-            container.Focus();
             container.BringIntoView();
+            container.Focus();
         }
     }
 
-    private static char KeyToChar(Key key)
+    internal static char KeyToChar(Key key)
     {
         if (key >= Key.A && key <= Key.Z) return (char)('A' + (key - Key.A));
         if (key >= Key.D0 && key <= Key.D9) return (char)('0' + (key - Key.D0));
@@ -345,6 +365,14 @@ public partial class InventoryPanel : UserControl
 
         var marketplace = (TopLevel.GetTopLevel(this) as Window)?.DataContext as MainViewModel;
         lb.ContextMenu = InventoryMenuBuilder.Build(_vm, _vm.SelectedNode, BeginRenameAsync, marketplace?.Marketplace);
+    }
+
+    private void SearchResultsList_KeyDown(object? sender, KeyEventArgs e)
+    {
+        if (_vm == null || sender is not ListBox lb) return;
+        if (_searchListTypeAhead.TryHandle(lb, e, _vm.SearchResults,
+                static item => (item as InventorySearchResult)?.DisplayText))
+            e.Handled = true;
     }
 
     // ── Search box ───────────────────────────────────────────────────────────
@@ -888,5 +916,78 @@ public partial class InventoryPanel : UserControl
         AddSortItem("By Date (Newest First)", InventorySortMode.ByDate);
 
         menu.Open(btn);
+    }
+}
+
+/// <summary>
+/// First-letter (type-ahead) navigation for plain ListBoxes (#235), shared by
+/// InventoryPanel's SearchResultsList and ObjectsPanel's ObjectsList (same
+/// assembly/namespace). Avalonia's built-in TextSearch does not cycle on a
+/// repeated letter, so callers disable it and route KeyDown here instead:
+/// a fresh letter jumps to the next item starting with it, repeating the same
+/// letter cycles through matches, and continued typing within the timeout
+/// narrows to the multi-letter prefix. One instance per list (buffer state).
+/// The inventory TreeView keeps its own visible-node walk in
+/// InventoryPanel.TryHandleTypeAhead but shares IsInTextInput/KeyToChar.
+/// </summary>
+internal sealed class ListTypeAheadNavigator
+{
+    internal static readonly TimeSpan Timeout = TimeSpan.FromMilliseconds(800);
+
+    private string _buffer = string.Empty;
+    private DateTime _lastKeyUtc = DateTime.MinValue;
+
+    /// <summary>True when the event originated in (or below) a text input, so type-ahead must not steal its keystrokes.</summary>
+    internal static bool IsInTextInput(Visual? source)
+    {
+        if (source == null) return false;
+        if (source is TextBox) return true;
+        return source.GetVisualAncestors().OfType<TextBox>().Any();
+    }
+
+    public bool TryHandle(ListBox listBox, KeyEventArgs e,
+                            IReadOnlyList<object?> items,
+                            Func<object?, string?> textSelector)
+    {
+        if (items.Count == 0) return false;
+        if (e.KeyModifiers != KeyModifiers.None && e.KeyModifiers != KeyModifiers.Shift) return false;
+        if (IsInTextInput(e.Source as Visual)) return false;
+
+        char ch = InventoryPanel.KeyToChar(e.Key);
+        if (ch == '\0') return false;
+
+        var now = DateTime.UtcNow;
+        if (now - _lastKeyUtc > Timeout) _buffer = string.Empty;
+        _lastKeyUtc = now;
+        _buffer += ch;
+
+        // Repeating the same letter cycles through items starting with that
+        // letter (Explorer-style), instead of requiring a multi-letter prefix.
+        bool repeated = _buffer.Length > 1 && _buffer.Distinct().Count() == 1;
+        string term = repeated ? _buffer[..1] : _buffer;
+
+        int currentIndex = listBox.SelectedIndex;
+        int startOffset = (_buffer.Length == 1 || repeated) && currentIndex >= 0
+            ? currentIndex + 1
+            : Math.Max(currentIndex, 0);
+
+        for (int i = 0; i < items.Count; i++)
+        {
+            int idx = (startOffset + i) % items.Count;
+            string? text = textSelector(items[idx]);
+            if (!string.IsNullOrEmpty(text) && text.StartsWith(term, StringComparison.OrdinalIgnoreCase))
+            {
+                listBox.SelectedItem = items[idx];
+                listBox.ScrollIntoView(items[idx]);
+                var container = listBox.ContainerFromItem(items[idx]);
+                if (container != null)
+                {
+                    container.BringIntoView();
+                    container.Focus();
+                }
+                return true;
+            }
+        }
+        return false;
     }
 }

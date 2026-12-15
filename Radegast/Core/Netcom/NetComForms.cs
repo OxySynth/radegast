@@ -21,8 +21,11 @@
 using System;
 using System.Collections.Concurrent;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using LibreMetaverse;
+using LibreMetaverse.Packets;
 
 namespace Radegast
 {
@@ -42,6 +45,18 @@ namespace Radegast
         private readonly ConcurrentDictionary<string, DateTime> _recentChatHashes = new ConcurrentDictionary<string, DateTime>();
         private readonly ConcurrentDictionary<string, DateTime> _recentIMHashes = new ConcurrentDictionary<string, DateTime>();
         private readonly TimeSpan _duplicateWindow = TimeSpan.FromSeconds(2);
+
+        // Simulator-silence watchdog (#192a), mirroring NetComAvalonia: LM 3.5.1 has
+        // no last-packet timestamp, so stamp periodic sim-sent packets (SimStats,
+        // StartPingCheck) via RegisterCallback. Only arms after such a packet has
+        // been observed this session. On 3 min of silence while LM still reports
+        // Connected+logged-in, force the LM timeout teardown (NetworkTimeout) so
+        // ClientDisconnected fires and auto-reconnect starts; a plain Logout()
+        // would be ClientInitiated, which MainForm deliberately ignores.
+        private long _lastSimPacketTicks;
+        private int _simWatchdogFired;
+        private System.Windows.Forms.Timer _simWatchdogTimer;
+        private const long SimSilenceTimeoutMs = 180000;
 
         private void CleanupRecentCaches()
         {
@@ -139,10 +154,19 @@ namespace Radegast
         {
             Client = client;
             RegisterClientEvents(Client);
+            _simWatchdogTimer = new System.Windows.Forms.Timer();
+            _simWatchdogTimer.Interval = 15000;
+            _simWatchdogTimer.Tick += SimWatchdog_Tick;
+            _simWatchdogTimer.Start();
         }
 
         public void Dispose()
         {
+            if (_simWatchdogTimer != null)
+            {
+                _simWatchdogTimer.Stop();
+                _simWatchdogTimer.Dispose();
+            }
             if (Client != null)
             {
                 UnregisterClientEvents(Client);
@@ -159,6 +183,10 @@ namespace Radegast
             client.Network.Disconnected += Network_Disconnected;
             client.Network.LoginProgress += Network_LoginProgress;
             client.Network.LoggedOut += Network_LoggedOut;
+            client.Network.RegisterCallback(PacketType.SimStats, Network_SimPacket);
+            client.Network.RegisterCallback(PacketType.StartPingCheck, Network_SimPacket);
+            Interlocked.Exchange(ref _lastSimPacketTicks, 0);
+            Interlocked.Exchange(ref _simWatchdogFired, 0);
         }
 
         private void UnregisterClientEvents(GridClient client)
@@ -171,6 +199,8 @@ namespace Radegast
             client.Network.Disconnected -= Network_Disconnected;
             client.Network.LoginProgress -= Network_LoginProgress;
             client.Network.LoggedOut -= Network_LoggedOut;
+            client.Network.UnregisterCallback(PacketType.SimStats, Network_SimPacket);
+            client.Network.UnregisterCallback(PacketType.StartPingCheck, Network_SimPacket);
         }
 
         public void Instance_ClientChanged(object sender, ClientChangedEventArgs e)
@@ -347,6 +377,8 @@ namespace Radegast
             {
                 IsLoggedIn = true;
                 IsLoggingIn = false;
+                Interlocked.Exchange(ref _lastSimPacketTicks, 0);
+                Interlocked.Exchange(ref _simWatchdogFired, 0);
                 Client.Self.RequestBalance();
                 if (CanSyncInvoke)
                 {
@@ -406,6 +438,39 @@ namespace Radegast
                 NetcomSync.BeginInvoke(new OnClientDisconnectRaise(OnClientDisconnected), e);
             else
                 OnClientDisconnected(e);
+        }
+
+        private void Network_SimPacket(object sender, PacketReceivedEventArgs e)
+        {
+            Interlocked.Exchange(ref _lastSimPacketTicks, Environment.TickCount64);
+            Interlocked.Exchange(ref _simWatchdogFired, 0);
+        }
+
+        private void SimWatchdog_Tick(object sender, EventArgs e)
+        {
+            if (!IsLoggedIn) return;
+
+            long last = Interlocked.Read(ref _lastSimPacketTicks);
+            if (last == 0) return;
+            if (Environment.TickCount64 - last < SimSilenceTimeoutMs) return;
+            if (!Client.Network.Connected) return;
+
+            if (Interlocked.CompareExchange(ref _simWatchdogFired, 1, 0) != 0) return;
+
+            Logger.Warn("NetComForms: no simulator packets for 3 minutes while still connected; forcing network-timeout shutdown.");
+            try
+            {
+                Client.Network.ShutdownAsync(
+                        NetworkManager.DisconnectType.NetworkTimeout,
+                        "Simulator packet watchdog: no packets received for 3 minutes.")
+                    .ContinueWith(
+                        t => Logger.Warn("NetComForms: simulator watchdog shutdown faulted.", t.Exception),
+                        TaskContinuationOptions.OnlyOnFaulted);
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn("NetComForms: simulator watchdog shutdown failed to start.", ex);
+            }
         }
 
         private void Self_MoneyBalance(object sender, BalanceEventArgs e)

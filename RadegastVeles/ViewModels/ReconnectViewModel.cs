@@ -32,6 +32,15 @@ public partial class ReconnectViewModel : ObservableObject
     private readonly RadegastInstanceAvalonia _instance;
     private readonly INetCom _netCom;
     private DispatcherTimer? _countdownTimer;
+    private readonly DispatcherTimer _watchdogTimer;
+
+    // TickCount64 of the current attempt's start / last LoginStatus event.
+    // A login attempt that produces no LoginStatus at all (e.g. Login() returning
+    // early on a cancelled ClientLoggingIn, or throwing before BeginLogin) would
+    // otherwise leave IsReconnecting=true forever with both buttons disabled.
+    private long _attemptLastStatusTicks;
+
+    private static readonly long AttemptWatchdogMs = 90_000;
 
     public event EventHandler? ReconnectSucceeded;
     public event EventHandler? ReturnToLoginRequested;
@@ -67,18 +76,37 @@ public partial class ReconnectViewModel : ObservableObject
         DisconnectReason = disconnectReason;
         _netCom.ClientLoginStatus += NetCom_ClientLoginStatus;
 
+        _watchdogTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _watchdogTimer.Tick += OnWatchdogTick;
+
         if (_instance.GlobalSettings["auto_reconnect"].AsBoolean())
         {
-            int seconds = _instance.GlobalSettings["reconnect_time"].Type != OSDType.Unknown
-                ? _instance.GlobalSettings["reconnect_time"].AsInteger() : 120;
-            CountdownSeconds = seconds;
-            StatusText = $"Auto-reconnecting in {CountdownSeconds} seconds…";
-            _countdownTimer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Normal, OnCountdownTick);
+            StartCountdown();
         }
+    }
+
+    private void StartCountdown()
+    {
+        // Stop any previous countdown timer before replacing it: assigning a new
+        // DispatcherTimer without stopping the old one leaves the old timer
+        // ticking OnCountdownTick as well (double decrement / premature attempt).
+        StopCountdown();
+        StopWatchdog();
+        int seconds = _instance.GlobalSettings["reconnect_time"].Type != OSDType.Unknown
+            ? _instance.GlobalSettings["reconnect_time"].AsInteger() : 120;
+        CountdownSeconds = seconds;
+        StatusText = $"Auto-reconnecting in {CountdownSeconds} seconds…";
+        _countdownTimer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Normal, OnCountdownTick);
     }
 
     private void OnCountdownTick(object? sender, EventArgs e)
     {
+        if (IsReconnecting)
+        {
+            StopCountdown();
+            return;
+        }
+
         CountdownSeconds--;
         if (CountdownSeconds > 0)
         {
@@ -101,6 +129,8 @@ public partial class ReconnectViewModel : ObservableObject
     [RelayCommand]
     private void Reconnect()
     {
+        if (IsReconnecting) return;
+
         StopCountdown();
         if (IsMfaRequired)
         {
@@ -118,7 +148,69 @@ public partial class ReconnectViewModel : ObservableObject
 
         IsReconnecting = true;
         StatusText = "Reconnecting...";
-        _netCom.Login();
+        _attemptLastStatusTicks = Environment.TickCount64;
+        _watchdogTimer.Start();
+        try
+        {
+            _netCom.Login();
+        }
+        catch (Exception ex)
+        {
+            // Login() normally reports failure via ClientLoginStatus, but it can
+            // also throw synchronously (or return early without any event, e.g. a
+            // cancelled ClientLoggingIn). Without this, no event ever arrives and
+            // IsReconnecting stays true forever.
+            Logger.Warn("ReconnectViewModel: login attempt failed to start.", ex);
+            StopWatchdog();
+            IsReconnecting = false;
+            if (_instance.GlobalSettings["auto_reconnect"].AsBoolean() && !IsMfaRequired)
+            {
+                StartCountdown();
+            }
+            else
+            {
+                StatusText = $"Reconnect failed: {ex.Message}";
+            }
+        }
+    }
+
+    private void StopWatchdog()
+    {
+        _watchdogTimer.Stop();
+    }
+
+    private void OnWatchdogTick(object? sender, EventArgs e)
+    {
+        if (!IsReconnecting)
+        {
+            StopWatchdog();
+            return;
+        }
+
+        if (Environment.TickCount64 - _attemptLastStatusTicks < AttemptWatchdogMs) return;
+
+        // The attempt produced no LoginStatus for 90s: it is stuck (Login() threw
+        // or returned early, or LibreMetaverse hung mid-login). Abort it and
+        // restart the auto-reconnect countdown if that is still enabled.
+        StopWatchdog();
+        IsReconnecting = false;
+        try
+        {
+            _netCom.CancelLogin();
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn("ReconnectViewModel: CancelLogin after watchdog timeout failed.", ex);
+        }
+
+        if (_instance.GlobalSettings["auto_reconnect"].AsBoolean())
+        {
+            StartCountdown();
+        }
+        else
+        {
+            StatusText = "Reconnect timed out. Please try again.";
+        }
     }
 
     [RelayCommand]
@@ -152,10 +244,18 @@ public partial class ReconnectViewModel : ObservableObject
 
     private void NetCom_ClientLoginStatus(object? sender, LoginProgressEventArgs e)
     {
+        // Any LoginStatus proves the attempt is alive; the watchdog only fires
+        // after 90s without one. Terminal statuses below stop the watchdog.
+        if (IsReconnecting)
+        {
+            _attemptLastStatusTicks = Environment.TickCount64;
+        }
+
         // FailReason can still read "mfa_challenge" on later progress events of the token retry,
         // so only a Failed status is an actual challenge.
         if (e.Status == LoginStatus.Failed && e.FailReason == "mfa_challenge")
         {
+            StopWatchdog();
             IsMfaRequired = true;
             IsReconnecting = false;
             MfaToken = string.Empty;
@@ -167,12 +267,8 @@ public partial class ReconnectViewModel : ObservableObject
         if (e.Status == LoginStatus.Failed && e.FailReason != "tos"
             && _instance.GlobalSettings["auto_reconnect"].AsBoolean())
         {
-            int seconds = _instance.GlobalSettings["reconnect_time"].Type != OSDType.Unknown
-                ? _instance.GlobalSettings["reconnect_time"].AsInteger() : 120;
             IsReconnecting = false;
-            CountdownSeconds = seconds;
-            StatusText = $"Auto-reconnecting in {CountdownSeconds} seconds…";
-            _countdownTimer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Normal, OnCountdownTick);
+            StartCountdown();
             return;
         }
 
@@ -192,12 +288,14 @@ public partial class ReconnectViewModel : ObservableObject
         }
         else if (e.Status == LoginStatus.Failed)
         {
+            StopWatchdog();
             IsReconnecting = false;
         }
     }
 
     private void Cleanup()
     {
+        StopWatchdog();
         _netCom.ClientLoginStatus -= NetCom_ClientLoginStatus;
     }
 }

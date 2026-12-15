@@ -160,7 +160,8 @@
                                    IsVisible="{Binding !EnvIsCustom}"
                                    AutomationProperties.Name="Region uses grid environment" />
                         <StackPanel IsVisible="{Binding EnvIsCustom}" Spacing="{DynamicResource SpacingXS}">
-                            <TextBlock Text="Custom EEP environment is set." Opacity="0.8" />
+                            <TextBlock Text="Custom EEP environment is set." Opacity="0.8"
+                                       AutomationProperties.Name="Region uses custom environment" />
                             <Grid ColumnDefinitions="Auto,8,*" RowDefinitions="Auto,Auto" Margin="{DynamicResource GutterTop4}">
                                 <TextBlock Grid.Row="0" Grid.Column="0" Text="Day Length:" FontWeight="SemiBold" />
                                 <TextBlock Grid.Row="0" Grid.Column="2" Text="{Binding EnvDayLength}"
