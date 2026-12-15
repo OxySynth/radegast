@@ -62,6 +62,28 @@ public partial class RadegastInstanceAvalonia
         NotificationReceived?.Invoke(this, vm);
     }
 
+    private void Self_MoneyBalanceReply(object? sender, MoneyBalanceReplyEventArgs e)
+    {
+        // Legacy MainForm.cs:232-240: only transactions carrying a description are
+        // shown (routine balance replies have an empty description).
+        if (string.IsNullOrEmpty(e.Description)) return;
+
+        // Both prefs default on when unset (legacy Settings.cs:101-103; the Veles
+        // Preferences defaults at PreferencesViewModel.cs:877-878 match).
+        var dialogSetting = GlobalSettings["transaction_notification_dialog"];
+        if (dialogSetting.Type != LibreMetaverse.StructuredData.OSDType.Unknown ? dialogSetting.AsBoolean() : true)
+        {
+            NotificationReceived?.Invoke(this,
+                NotificationViewModel.ForGenericMessage("Transaction", e.Description));
+        }
+
+        var chatSetting = GlobalSettings["transaction_notification_chat"];
+        if (chatSetting.Type != LibreMetaverse.StructuredData.OSDType.Unknown ? chatSetting.AsBoolean() : true)
+        {
+            ShowNotificationInChat(e.Description);
+        }
+    }
+
     private void NetCom_InstantMessageReceived(object? sender, InstantMessageEventArgs e)
     {
         InstantMessage msg = e.IM;
