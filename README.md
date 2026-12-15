@@ -60,6 +60,15 @@ Legacy-parity fixes, GitHub-issue fixes, a Firestorm chat-log plugin, and
 Linux rendering fallbacks. See [CHANGELOG.md](CHANGELOG.md) for the full
 list of changes in this fork.
 
+The upstreamable fixes from this fork are also maintained on a separate
+branch, `pr/upstream-fixes`, based directly on upstream `master` as
+individual per-topic commits (local-only items such as the Firestorm
+chat-log plugin and the software viewport are not included). To open a
+cross-fork pull request against upstream from that branch, visit
+https://github.com/cinderblocks/radegast/compare/master...OxySynth:pr/upstream-fixes?expand=1
+— or cherry-pick individual commits from it. Commit messages reference
+the upstream issues they address.
+
 ### Contributing
 
 Pull requests are nice. Try not to be a dick, and we will all get along just fine.

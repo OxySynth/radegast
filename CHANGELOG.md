@@ -6,6 +6,12 @@ Everything upstream of that tag is unchanged; listed below are only this
 fork's commits (newest first). See `README.md` for the upstream project
 description.
 
+The upstreamable fixes below are also maintained on branch
+`pr/upstream-fixes`, rebased onto current upstream `master` as
+per-topic commits (excluding local-only items), ready to be pulled as a
+cross-fork PR or cherry-picked selectively:
+https://github.com/cinderblocks/radegast/compare/master...OxySynth:pr/upstream-fixes?expand=1
+
 ## GitHub issue fixes (#192, #227, #235, #236, #136, #156, #125, #118)
 
 Commit `944c08b5`, plus cherry-picks `a43d09df` (#249) and `43ad5a83`
